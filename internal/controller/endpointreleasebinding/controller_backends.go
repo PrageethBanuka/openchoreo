@@ -213,30 +213,26 @@ func hasWeight(backends []endpointpipeline.Backend) bool {
 	return false
 }
 
-// convertMatches copies rule matches into the render context, with every list
-// non-nil and header match types defaulted.
+// convertMatches copies rule matches into the render context. NewMatch
+// defaults header match types, lowercases header names and turns the cookie
+// into a ready-to-render condition, so every EndpointType matches the same
+// requests.
 func convertMatches(in []openchoreov1alpha1.EndpointMatch) []endpointpipeline.Match {
 	out := make([]endpointpipeline.Match, 0, len(in))
 	for _, m := range in {
-		cm := endpointpipeline.Match{
-			Headers:     make([]endpointpipeline.HeaderMatch, 0, len(m.Headers)),
-			Cookies:     make([]endpointpipeline.CookieMatch, 0, len(m.Cookies)),
-			QueryParams: make([]endpointpipeline.QueryParamMatch, 0, len(m.QueryParams)),
-		}
+		headers := make([]endpointpipeline.HeaderMatch, 0, len(m.Headers))
 		for _, h := range m.Headers {
-			t := string(h.Type)
-			if t == "" {
-				t = string(openchoreov1alpha1.EndpointHeaderMatchExact)
-			}
-			cm.Headers = append(cm.Headers, endpointpipeline.HeaderMatch{Name: h.Name, Type: t, Value: h.Value})
+			headers = append(headers, endpointpipeline.HeaderMatch{Name: h.Name, Type: string(h.Type), Value: h.Value})
 		}
+		cookies := make([]endpointpipeline.CookieMatch, 0, len(m.Cookies))
 		for _, c := range m.Cookies {
-			cm.Cookies = append(cm.Cookies, endpointpipeline.CookieMatch{Name: c.Name, Value: c.Value})
+			cookies = append(cookies, endpointpipeline.CookieMatch{Name: c.Name, Value: c.Value})
 		}
+		queryParams := make([]endpointpipeline.QueryParamMatch, 0, len(m.QueryParams))
 		for _, q := range m.QueryParams {
-			cm.QueryParams = append(cm.QueryParams, endpointpipeline.QueryParamMatch{Name: q.Name, Value: q.Value})
+			queryParams = append(queryParams, endpointpipeline.QueryParamMatch{Name: q.Name, Value: q.Value})
 		}
-		out = append(out, cm)
+		out = append(out, endpointpipeline.NewMatch(headers, cookies, queryParams))
 	}
 	return out
 }

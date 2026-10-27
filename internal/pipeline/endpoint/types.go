@@ -162,7 +162,16 @@ type Rule struct {
 // Match is one set of conditions a request must all meet. Lists are never
 // nil, so templates can use them without has().
 type Match struct {
-	Headers     []HeaderMatch     `json:"headers"`
+	// Conditions are the match's header conditions ready to render on any
+	// routing API: header names lowercased, and the cookie as a regular
+	// expression on the cookie header with its name and value escaped.
+	// Templates should render these rather than Headers and Cookies, so
+	// every mesh matches the same requests.
+	Conditions []HeaderMatch `json:"conditions"`
+
+	// Headers are the match's header conditions, names lowercased.
+	Headers []HeaderMatch `json:"headers"`
+	// Cookies are the match's cookie conditions as written; see Conditions.
 	Cookies     []CookieMatch     `json:"cookies"`
 	QueryParams []QueryParamMatch `json:"queryParams"`
 }

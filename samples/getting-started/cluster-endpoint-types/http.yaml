@@ -166,12 +166,10 @@ spec:
                   "backendRefs": [{"name": metadata.endpointName, "port": 80}]
                 }]
               : rules.map(r, {
-                  "matches": (size(r.matches) > 0 ? r.matches : [{"headers": [], "cookies": [], "queryParams": []}]).map(m, {
+                  "matches": (size(r.matches) > 0 ? r.matches : [{"conditions": [], "headers": [], "cookies": [], "queryParams": []}]).map(m, {
                     "path": {"type": "PathPrefix", "value": parameters.?pathPrefix.orValue("/" + metadata.endpointName)},
-                    "headers": size(m.headers) + size(m.cookies) > 0
-                      ? m.headers.map(h, {"type": h.type, "name": h.name, "value": h.value}) +
-                        m.cookies.map(c, {"type": "RegularExpression", "name": "cookie",
-                          "value": "(.*;\\s*)?" + c.name + "=" + c.value + "(;.*)?"})
+                    "headers": size(m.conditions) > 0
+                      ? m.conditions.map(h, {"type": h.type, "name": h.name, "value": h.value})
                       : oc_omit(),
                     "queryParams": size(m.queryParams) > 0
                       ? m.queryParams.map(q, {"type": "Exact", "name": q.name, "value": q.value})
@@ -207,10 +205,8 @@ spec:
             ${rules.map(r, {
                 "matches": size(r.matches) > 0
                   ? r.matches.map(m, {
-                      "headers": size(m.headers) + size(m.cookies) > 0
-                        ? m.headers.map(h, {"type": h.type, "name": h.name, "value": h.value}) +
-                          m.cookies.map(c, {"type": "RegularExpression", "name": "cookie",
-                            "value": "(.*;\\s*)?" + c.name + "=" + c.value + "(;.*)?"})
+                      "headers": size(m.conditions) > 0
+                        ? m.conditions.map(h, {"type": h.type, "name": h.name, "value": h.value})
                         : oc_omit(),
                       "queryParams": size(m.queryParams) > 0
                         ? m.queryParams.map(q, {"type": "Exact", "name": q.name, "value": q.value})

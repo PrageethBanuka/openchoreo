@@ -57,10 +57,10 @@ func sampleBackends() []Backend {
 // does.
 func sampleRules() []Rule {
 	b := sampleBackends()
-	none := Match{Headers: []HeaderMatch{}, Cookies: []CookieMatch{}, QueryParams: []QueryParamMatch{}}
-	header, cookie := none, none
-	header.Headers = []HeaderMatch{{Name: "x-canary", Type: "Exact", Value: "true"}}
-	cookie.Cookies = []CookieMatch{{Name: "ab", Value: "b"}}
+	// Built as the controller does, so the templates get Conditions; the
+	// header is written in mixed case and renders lowercase.
+	header := NewMatch([]HeaderMatch{{Name: "X-Canary", Value: "true"}}, nil, nil)
+	cookie := NewMatch(nil, []CookieMatch{{Name: "ab", Value: "b"}}, nil)
 	single := b[1]
 	single.Weight = 1
 	return []Rule{
@@ -253,6 +253,11 @@ func TestMeshSamples_Refusals(t *testing.T) {
 	for _, file := range []string{"mesh-gamma.yaml", "istio-virtualservice.yaml", "cilium-cec.yaml"} {
 		t.Run(file+": no mesh", func(t *testing.T) {
 			_, err := renderSample(t, filepath.Join(meshSamplesDir, file), namespaceOnly, nil, sampleRules())
+			if file == "istio-virtualservice.yaml" {
+				// Installing the type is the opt-in; it reads no annotation.
+				require.NoError(t, err)
+				return
+			}
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "openchoreo.dev/service-mesh")
 		})
@@ -317,4 +322,23 @@ func TestCiliumEnvoyConfig_RulesAndMirror(t *testing.T) {
 		   "weighted_clusters":{"clusters":[{"name":"`+cluster("trips-python")+`","weight":90},{"name":"`+cluster("trips-go")+`","weight":10}]},
 		   "request_mirror_policies":[{"cluster":"`+cluster("trips-shadow")+`","runtime_fraction":{"default_value":{"numerator":10,"denominator":"HUNDRED"}}}]}}
 	]`, jsonOf(t, routes))
+}
+
+// TestIstioVirtualService_PortalRollouts renders the rules the portal writes
+// for each strategy: lowercase header keys (Istio requires them), the A/B
+// cookie plus an app header in one match, and an escaped cookie value.
+func TestIstioVirtualService_PortalRollouts(t *testing.T) {
+	rules := sampleRules()
+	rules[1].Matches = []Match{NewMatch(
+		[]HeaderMatch{{Name: "X-Client", Value: "ios"}},
+		[]CookieMatch{{Name: "exp_cartrecs", Value: "b.1"}},
+		nil,
+	)}
+	out, err := renderSample(t, filepath.Join(meshSamplesDir, "istio-virtualservice.yaml"), namespaceOnly, nil, rules)
+	require.NoError(t, err)
+	http := specOf(byID(out)["virtual-service"])["http"].([]any)
+	assert.JSONEq(t, `[{"headers":{
+		"x-client":{"exact":"ios"},
+		"cookie":{"regex":"(.*;\\s*)?exp_cartrecs=b\\.1(;.*)?"}}}]`,
+		jsonOf(t, http[1].(map[string]any)["match"]))
 }

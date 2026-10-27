@@ -113,14 +113,12 @@ spec:
                 "virtual_hosts": [{
                   "name": metadata.name,
                   "domains": ["*"],
-                  "routes": rules.map(r, (size(r.matches) > 0 ? r.matches : [{"headers": [], "cookies": [], "queryParams": []}]).map(m, {
+                  "routes": rules.map(r, (size(r.matches) > 0 ? r.matches : [{"conditions": [], "headers": [], "cookies": [], "queryParams": []}]).map(m, {
                       "match": {
                         "prefix": "/",
-                        "headers": size(m.headers) + size(m.cookies) > 0
-                          ? m.headers.map(h, {"name": h.name, "string_match":
-                              h.type == "Exact" ? {"exact": h.value} : {"safe_regex": {"regex": h.value}}}) +
-                            m.cookies.map(c, {"name": "cookie", "string_match":
-                              {"safe_regex": {"regex": "(.*;\\s*)?" + c.name + "=" + c.value + "(;.*)?"}}})
+                        "headers": size(m.conditions) > 0
+                          ? m.conditions.map(h, {"name": h.name, "string_match":
+                              h.type == "Exact" ? {"exact": h.value} : {"safe_regex": {"regex": h.value}}})
                           : oc_omit(),
                         "query_parameters": size(m.queryParams) > 0
                           ? m.queryParams.map(q, {"name": q.name, "string_match": {"exact": q.value}})

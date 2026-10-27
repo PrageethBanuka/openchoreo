@@ -189,3 +189,45 @@ func TestValidateParameters(t *testing.T) {
 	_, err = validator(t, typed).ValidateCreate(context.Background(), withParams(`{"rules":[]}`))
 	refused(t, err, "parameters do not match the schema")
 }
+
+func TestValidateMatches(t *testing.T) {
+	withMatch := func(m openchoreodevv1alpha1.EndpointMatch) *openchoreodevv1alpha1.Endpoint {
+		ep := endpoint("cart", "shop", ext, "storefront", "storefront-recs")
+		ep.Spec.Rules = []openchoreodevv1alpha1.EndpointRule{{
+			Name:     "group-b",
+			Matches:  []openchoreodevv1alpha1.EndpointMatch{m},
+			Backends: []openchoreodevv1alpha1.EndpointRuleBackend{{Name: "storefront-recs"}},
+		}}
+		return ep
+	}
+	regex := openchoreodevv1alpha1.EndpointHeaderMatchRegularExpression
+	v := validator(t, clusterType(nil))
+
+	_, err := v.ValidateCreate(context.Background(), withMatch(openchoreodevv1alpha1.EndpointMatch{
+		Headers: []openchoreodevv1alpha1.EndpointHeaderMatch{
+			{Name: "X-Client", Value: "ios"},
+			{Name: "user-agent", Type: regex, Value: ".*Mobi.*"},
+		},
+		Cookies: []openchoreodevv1alpha1.EndpointCookieMatch{{Name: "exp_cartrecs", Value: "b"}},
+	}))
+	require.NoError(t, err)
+
+	_, err = v.ValidateCreate(context.Background(), withMatch(openchoreodevv1alpha1.EndpointMatch{
+		Headers: []openchoreodevv1alpha1.EndpointHeaderMatch{
+			{Name: "X-Client", Value: "ios"},
+			{Name: "x-client", Value: "android"},
+		},
+	}))
+	refused(t, err, "Duplicate value")
+
+	_, err = v.ValidateCreate(context.Background(), withMatch(openchoreodevv1alpha1.EndpointMatch{
+		Headers: []openchoreodevv1alpha1.EndpointHeaderMatch{{Name: "Cookie", Type: regex, Value: ".*beta.*"}},
+		Cookies: []openchoreodevv1alpha1.EndpointCookieMatch{{Name: "exp_cartrecs", Value: "b"}},
+	}))
+	refused(t, err, "not both")
+
+	_, err = v.ValidateCreate(context.Background(), withMatch(openchoreodevv1alpha1.EndpointMatch{
+		Headers: []openchoreodevv1alpha1.EndpointHeaderMatch{{Name: "user-agent", Type: regex, Value: "(?=Mobi)"}},
+	}))
+	refused(t, err, "RE2")
+}

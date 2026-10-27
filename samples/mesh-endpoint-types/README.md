@@ -21,6 +21,14 @@ DataPlane has a mesh.
 
 ## Rules
 
+Every type renders each match from `m.conditions`, which the binding
+controller prepares once for every mesh: header names lowercased (Istio
+requires lowercase keys), the cookie as an escaped regular expression on the
+`cookie` header, and each header at most once per match. The Endpoint webhook
+refuses a header matched twice in one condition, a `cookie` header next to a
+cookie condition, and header patterns RE2 can't compile, so every mesh
+matches the same requests.
+
 Every type renders the Endpoint's `spec.rules` from `${rules}`. The binding
 controller resolves them for the environment, and always ends the list with a
 catch-all:
@@ -51,8 +59,11 @@ so `mesh-gamma` refuses mirrors on a Linkerd data plane.
      needs a waypoint.
    - **Cilium:** install with `kubeProxyReplacement=true`,
      `envoyConfig.enabled=true`, `gatewayAPI.enabled=true` and `l7Proxy=true`.
-2. **Tell OpenChoreo which mesh the data plane runs.** The types check this
-   annotation and refuse to render without it:
+2. **Tell OpenChoreo which mesh the data plane runs.** `mesh-gamma`,
+   `cilium-cec` and the `http` type's mesh route check this annotation and
+   refuse to render without it. It is a convention of this branch, not yet an
+   OpenChoreo API. `istio-virtualservice` doesn't read it: installing that
+   type is the opt-in, so only install it on Istio data planes.
 
    ```yaml
    apiVersion: openchoreo.dev/v1alpha1
@@ -135,3 +146,13 @@ kubectl exec -n <data-plane namespace> <client pod> -- sh -c \
 Then send `-H 'x-canary: true'` and every answer should come from v2. Change
 `backendOverrides[].weight` on the binding, and the split moves without a new
 EndpointRelease.
+
+## Progressive delivery
+
+The portal's canary, blue/green and A/B rollouts only edit the Endpoint's
+backends and rules and each environment's binding weights, so they run
+unchanged on every type here. With `istio-virtualservice`, the split happens
+in the caller's sidecar: callers use the stable Service
+(`<endpoint>.<data-plane namespace>`) and need a sidecar, so enrol every
+environment's data-plane namespace (`istio-injection=enabled`), not just the
+first.
