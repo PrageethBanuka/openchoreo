@@ -106,10 +106,35 @@ func (r *Reconciler) ensureAutoDeployBinding(
 		return nil
 	}
 	binding.Spec.EndpointRelease = releaseName
+	binding.Spec.BackendOverrides = pruneOverrides(binding.Spec.BackendOverrides, ep.Spec.BackendRefs)
 	if err := r.Update(ctx, binding); err != nil {
 		return fmt.Errorf("update EndpointReleaseBinding %q: %w", binding.Name, err)
 	}
 	logger.Info("Updated EndpointReleaseBinding with new release",
 		"binding", binding.Name, "release", releaseName, "environment", env)
 	return nil
+}
+
+// pruneOverrides drops the binding's overrides for backends the new release no
+// longer has, such as a retired blue or a finished canary. An override must
+// name a backend of the pinned release, so keeping them would hold the binding
+// back; the remaining ones keep the environment's traffic split.
+func pruneOverrides(
+	overrides []openchoreov1alpha1.EndpointBackendOverride,
+	refs []openchoreov1alpha1.EndpointBackendRef,
+) []openchoreov1alpha1.EndpointBackendOverride {
+	if len(overrides) == 0 {
+		return overrides
+	}
+	known := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		known[ref.Name] = true
+	}
+	kept := make([]openchoreov1alpha1.EndpointBackendOverride, 0, len(overrides))
+	for _, o := range overrides {
+		if known[o.Name] {
+			kept = append(kept, o)
+		}
+	}
+	return kept
 }
