@@ -79,6 +79,14 @@ const (
 	// since the RenderedRelease is left as it was rather than updated.
 	ReasonBackendsUnresolved controller.ConditionReason = "BackendsUnresolved"
 
+	// ReasonNoWeightedBackend indicates every resolved backend has weight 0
+	// in this environment, so rendering would route traffic nowhere.
+	ReasonNoWeightedBackend controller.ConditionReason = "NoWeightedBackend"
+
+	// ReasonBackendOverrideInvalid indicates a spec.backendOverrides entry
+	// names a backend the pinned EndpointRelease does not have.
+	ReasonBackendOverrideInvalid controller.ConditionReason = "BackendOverrideInvalid"
+
 	// ReasonRenderingFailed indicates the endpoint pipeline failed to render
 	// the type's resources (CEL evaluation error, failed validation rule,
 	// malformed template).
