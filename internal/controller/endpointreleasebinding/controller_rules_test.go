@@ -27,7 +27,7 @@ var _ = Describe("buildRules", func() {
 		}
 		release := newRelease(testRelease, componentBackend("stable", "greeter", 100), canary)
 
-		rules := buildRules(release, resolved("stable", "canary"))
+		rules := buildRules(newBinding("rules", testRelease), release, resolved("stable", "canary"))
 
 		Expect(rules).To(HaveLen(2))
 		Expect(rules[0].Name).To(Equal("canary"))
@@ -48,9 +48,41 @@ var _ = Describe("buildRules", func() {
 		}
 		release := newRelease(testRelease, componentBackend("stable", "greeter", 100), preview)
 
-		rules := buildRules(release, resolved("stable"))
+		rules := buildRules(newBinding("rules", testRelease), release, resolved("stable"))
 
 		Expect(rules).To(HaveLen(1))
 		Expect(rules[0].Name).To(Equal(defaultRuleName))
+	})
+
+	It("copies a share of the default rule's requests to a mirror, with the environment's share", func() {
+		shadow := componentBackend("shadow", "greeter-v2", 0)
+		shadow.Mirror = &openchoreov1alpha1.EndpointMirror{Percent: 10}
+		release := newRelease(testRelease, componentBackend("stable", "greeter", 100), shadow)
+
+		rules := buildRules(newBinding("rules", testRelease), release, resolved("stable", "shadow"))
+		Expect(rules).To(HaveLen(1))
+		Expect(rules[0].Mirrors).To(ConsistOf(
+			And(HaveField("Backend.Name", "shadow"), HaveField("Percent", int32(10)))))
+
+		b := newBinding("rules", testRelease)
+		b.Spec.BackendOverrides = []openchoreov1alpha1.EndpointBackendOverride{
+			{Name: "shadow", Mirror: &openchoreov1alpha1.EndpointMirror{Percent: 100}},
+		}
+		rules = buildRules(b, release, resolved("stable", "shadow"))
+		Expect(rules[0].Mirrors).To(ConsistOf(HaveField("Percent", int32(100))))
+
+		b.Spec.BackendOverrides[0].Mirror.Percent = 0
+		Expect(buildRules(b, release, resolved("stable", "shadow"))[0].Mirrors).To(BeEmpty(),
+			"a mirror share of 0 stops copying")
+	})
+
+	It("refuses a mirror override on a backend that is not a mirror", func() {
+		release := newRelease(testRelease, componentBackend("stable", "greeter", 100))
+		b := newBinding("rules", testRelease)
+		b.Spec.BackendOverrides = []openchoreov1alpha1.EndpointBackendOverride{
+			{Name: "stable", Mirror: &openchoreov1alpha1.EndpointMirror{Percent: 50}},
+		}
+		err := validateBackendOverrides(release, b)
+		Expect(err).To(MatchError(ContainSubstring("no mirror")))
 	})
 })
