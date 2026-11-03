@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
@@ -18,6 +19,10 @@ import (
 // clusterLocalSuffix is the cluster DNS suffix the ReleaseBinding controller
 // builds in-cluster service hosts with ("<svc>.<ns>.svc.cluster.local").
 const clusterLocalSuffix = "svc.cluster.local"
+
+// releaseBindingConditionReady is the aggregate condition a component's
+// ReleaseBinding sets once its workload is up in the environment.
+const releaseBindingConditionReady = "Ready"
 
 // resolvedBackends is the outcome of resolving every backendRef of a release in
 // the binding's environment.
@@ -338,6 +343,12 @@ func (r *Reconciler) resolveComponentBackend(
 		return unresolved(BackendReasonNamespaceMismatch,
 			"endpoint %q of component %q is served from namespace %q, but routes render into %q",
 			endpoint, component, serviceNamespace, dpNamespace)
+	}
+
+	// Route traffic only to a component that can answer: a resolved address
+	// alone does not mean a pod is ready behind it.
+	if !meta.IsStatusConditionTrue(rb.Status.Conditions, releaseBindingConditionReady) {
+		return unresolved(BackendReasonNotReady, "component %q is not ready in environment %q", component, env)
 	}
 
 	url := epStatus.ServiceURL.DeepCopy()

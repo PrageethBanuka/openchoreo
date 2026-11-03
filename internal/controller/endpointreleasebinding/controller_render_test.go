@@ -173,6 +173,38 @@ var _ = Describe("Backend resolution and rendering", func() {
 		), "the staged backend is still reported, just not routed to")
 	})
 
+	It("blocks rendering while a weighted backend's component is not ready", func() {
+		release := newRelease(testRelease, componentBackend("stable", "greeter", 90), componentBackend("canary", "greeter-v2", 10))
+		b := newBinding("unready", testRelease)
+		starting := deployedComponent("greeter-v2", dpNS)
+		starting.Status.Conditions = nil
+		r, cli := build(release, b, deployedComponent("greeter", dpNS), starting)
+
+		updated := reconcileBinding(r, cli, b)
+
+		backends := condition(updated, ConditionBackendsResolved)
+		Expect(backends.Status).To(Equal(metav1.ConditionFalse))
+		Expect(backends.Message).To(ContainSubstring(`component "greeter-v2" is not ready`))
+		Expect(updated.Status.Backends).To(ContainElement(
+			And(HaveField("Name", "canary"), HaveField("Resolved", false), HaveField("Reason", BackendReasonNotReady))))
+		_, err := renderedRelease(cli, updated)
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no traffic may go to a backend that can't answer")
+	})
+
+	It("renders while a candidate staged at weight 0 is still starting", func() {
+		release := newRelease(testRelease, componentBackend("stable", "greeter", 100), componentBackend("canary", "greeter-v2", 0))
+		b := newBinding("starting", testRelease)
+		starting := deployedComponent("greeter-v2", dpNS)
+		starting.Status.Conditions = nil
+		r, cli := build(release, b, deployedComponent("greeter", dpNS), starting)
+
+		updated := reconcileBinding(r, cli, b)
+
+		Expect(condition(updated, ConditionBackendsResolved).Status).To(Equal(metav1.ConditionTrue))
+		_, err := renderedRelease(cli, updated)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
 	It("renders the environment's weights from spec.backendOverrides without a new release", func() {
 		release := newRelease(testRelease, componentBackend("stable", "greeter", 100), componentBackend("canary", "greeter-v2", 0))
 		b := newBinding("override", testRelease)
