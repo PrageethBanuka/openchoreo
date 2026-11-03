@@ -54,10 +54,9 @@ func (d *Defaulter) Default(_ context.Context, obj runtime.Object) error {
 	return nil
 }
 
-// TODO(user): change verbs to "verbs=create;update;delete" if you want to enable deletion component.
 // NOTE: The 'path' attribute must follow a specific pattern and should not be modified directly here.
 // Modifying the path for an invalid path can cause API server errors; failing to locate the webhook.
-// +kubebuilder:webhook:path=/validate-openchoreo-dev-v1alpha1-component,mutating=false,failurePolicy=fail,sideEffects=None,groups=openchoreo.dev,resources=components,verbs=create;update,versions=v1alpha1,name=vcomponent-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-openchoreo-dev-v1alpha1-component,mutating=false,failurePolicy=fail,sideEffects=None,groups=openchoreo.dev,resources=components,verbs=create;update;delete,versions=v1alpha1,name=vcomponent-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // Validator struct is responsible for validating the Component resource
 // when it is created, updated, or deleted.
@@ -140,8 +139,45 @@ func (v *Validator) ValidateDelete(ctx context.Context, obj runtime.Object) (adm
 	}
 	componentlog.Info("Validation for Component upon deletion", "name", component.GetName())
 
-	// No special validation needed for deletion
+	routing, err := v.endpointsRoutingTo(ctx, component)
+	if err != nil {
+		return nil, err
+	}
+	if len(routing) > 0 {
+		return nil, apierrors.NewForbidden(openchoreodevv1alpha1.GroupVersion.WithResource("components").GroupResource(),
+			component.Name, fmt.Errorf(
+				"Endpoint(s) %s still route to this component; set its weight to 0, remove it from "+
+					"spec.backendRefs and let the change roll out, then delete the component",
+				strings.Join(routing, ", ")))
+	}
 	return nil, nil
+}
+
+// endpointsRoutingTo returns the names of the Endpoints of the component's
+// project that list it as a backend. Deleting such a component would leave
+// their routes pointing at a Service that no longer exists until they are
+// re-rendered, so traffic to it would fail.
+func (v *Validator) endpointsRoutingTo(ctx context.Context, component *openchoreodevv1alpha1.Component) ([]string, error) {
+	if v.Client == nil {
+		return nil, nil
+	}
+	var endpoints openchoreodevv1alpha1.EndpointList
+	if err := v.Client.List(ctx, &endpoints, client.InNamespace(component.Namespace)); err != nil {
+		return nil, fmt.Errorf("list Endpoints: %w", err)
+	}
+	var names []string
+	for _, ep := range endpoints.Items {
+		if ep.Spec.Owner.ProjectName != component.Spec.Owner.ProjectName || !ep.DeletionTimestamp.IsZero() {
+			continue
+		}
+		for _, ref := range ep.Spec.BackendRefs {
+			if ref.Component != nil && ref.Component.Name == component.Name {
+				names = append(names, ep.Name)
+				break
+			}
+		}
+	}
+	return names, nil
 }
 
 // validateComponentName validates that the Component metadata.name satisfies the Kubernetes
