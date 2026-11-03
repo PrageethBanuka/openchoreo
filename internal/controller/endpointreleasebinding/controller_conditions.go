@@ -180,6 +180,11 @@ const (
 	// outside the data-plane namespace the routes render into, so a route could
 	// not reference it without a ReferenceGrant.
 	BackendReasonNamespaceMismatch = "NamespaceMismatch"
+
+	// BackendReasonNotReady indicates the component is deployed in the
+	// environment but its ReleaseBinding is not Ready yet, so it has no pod
+	// that can answer. A weighted backend in this state blocks rendering.
+	BackendReasonNotReady = "NotReady"
 )
 
 // NewFinalizingCondition returns a Finalizing=True condition observed at the
