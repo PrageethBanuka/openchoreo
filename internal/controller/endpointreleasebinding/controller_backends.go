@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -21,6 +22,10 @@ import (
 // clusterLocalSuffix is the cluster DNS suffix the ReleaseBinding controller
 // builds in-cluster service hosts with ("<svc>.<ns>.svc.cluster.local").
 const clusterLocalSuffix = "svc.cluster.local"
+
+// releaseBindingConditionReady is the aggregate condition a component's
+// ReleaseBinding sets once its workload is up in the environment.
+const releaseBindingConditionReady = "Ready"
 
 // resolvedBackends is the outcome of resolving every backendRef of a release in
 // the binding's environment.
@@ -414,6 +419,12 @@ func (r *Reconciler) resolveComponentBackend(
 	if releaseLine != nil {
 		selectorInput.ReleaseLine = line
 		selectorInput.ReleaseLineUID = string(releaseLine.UID)
+	}
+
+	// Route traffic only to a component that can answer: a resolved address
+	// alone does not mean a pod is ready behind it.
+	if !meta.IsStatusConditionTrue(rb.Status.Conditions, releaseBindingConditionReady) {
+		return unresolved(BackendReasonNotReady, "%s is not ready in environment %q", subject, env)
 	}
 
 	url := epStatus.ServiceURL.DeepCopy()
