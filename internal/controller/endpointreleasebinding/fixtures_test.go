@@ -126,6 +126,9 @@ func deployedComponent(component, serviceNamespace string) *openchoreov1alpha1.R
 			ReleaseName: component + "-release",
 		},
 		Status: openchoreov1alpha1.ReleaseBindingStatus{
+			Conditions: []metav1.Condition{{
+				Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now(),
+			}},
 			Endpoints: []openchoreov1alpha1.EndpointURLStatus{{
 				Name: "http",
 				Type: openchoreov1alpha1.EndpointProtocolHTTP,
