@@ -8,6 +8,10 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	openchoreodevv1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 )
@@ -195,6 +199,50 @@ var _ = Describe("Component Webhook", func() {
 			_, err := validator.ValidateDelete(ctx, wrongObj)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("expected a Component object"))
+		})
+
+		Context("with Endpoints routing to the component", func() {
+			endpoint := func(name, project string, components ...string) *openchoreodevv1alpha1.Endpoint {
+				ep := &openchoreodevv1alpha1.Endpoint{
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+					Spec:       openchoreodevv1alpha1.EndpointSpec{Owner: openchoreodevv1alpha1.EndpointOwner{ProjectName: project}},
+				}
+				for _, c := range components {
+					ep.Spec.BackendRefs = append(ep.Spec.BackendRefs, openchoreodevv1alpha1.EndpointBackendRef{
+						Name: c, Kind: openchoreodevv1alpha1.EndpointBackendKindComponent,
+						Component: &openchoreodevv1alpha1.EndpointComponentBackend{Name: c, Endpoint: "http"},
+					})
+				}
+				return ep
+			}
+			component := func(name, project string) *openchoreodevv1alpha1.Component {
+				c := &openchoreodevv1alpha1.Component{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}}
+				c.Spec.Owner.ProjectName = project
+				return c
+			}
+			withEndpoints := func(objs ...client.Object) Validator {
+				return Validator{Client: fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(objs...).Build()}
+			}
+
+			It("refuses deleting a component an Endpoint of its project still routes to", func() {
+				v := withEndpoints(endpoint("trips-api", "rides", "trips-python", "trips-go"))
+				_, err := v.ValidateDelete(ctx, component("trips-python", "rides"))
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("trips-api"))
+				Expect(err.Error()).To(ContainSubstring("set its weight to 0"))
+			})
+
+			It("allows deleting a component no Endpoint routes to", func() {
+				v := withEndpoints(endpoint("trips-api", "rides", "trips-go"))
+				_, err := v.ValidateDelete(ctx, component("trips-python", "rides"))
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("ignores Endpoints of another project", func() {
+				v := withEndpoints(endpoint("trips-api", "billing", "trips-python"))
+				_, err := v.ValidateDelete(ctx, component("trips-python", "rides"))
+				Expect(err).NotTo(HaveOccurred())
+			})
 		})
 	})
 })
