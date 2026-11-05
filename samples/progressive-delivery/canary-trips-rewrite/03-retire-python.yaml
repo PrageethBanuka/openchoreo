@@ -3,7 +3,7 @@
 # URL. Overrides that still name trips-python are ignored and reported in the
 # binding's BackendOverridesApplied condition, so the release promotes as is.
 # Move in-cluster callers off trips-python's own address, then delete the
-# component.
+# component: the Component webhook refuses while an Endpoint still lists it.
 apiVersion: openchoreo.dev/v1alpha1
 kind: Endpoint
 metadata:

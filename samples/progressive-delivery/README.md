@@ -34,9 +34,11 @@ EndpointTypes that render the backends' matches and mirrors.
     visibility, used by the demos.
   - [`endpoint-types/istio-virtualservice.yaml`](endpoint-types/istio-virtualservice.yaml):
     the same rules for in-cluster callers through an Istio sidecar mesh.
-- **No downtime.** A candidate starts at weight 0, so it gets traffic only
-  when you raise its share. Overrides for a backend a release removed are
-  ignored, so the release promotes as is.
+- **No downtime.** A backend gets traffic only once its component is Ready in
+  the environment, and overrides that leave every backend at weight 0 are
+  refused; either way the binding keeps its current route. Overrides for a
+  backend a release removed are ignored, so the release promotes as is, and a
+  component can't be deleted while an Endpoint still routes to it.
 - **`autoDeploy`.** The Endpoint controller binds each new release to the
   first environment of the project's deployment pipeline.
 

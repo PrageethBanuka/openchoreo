@@ -57,7 +57,9 @@ both trips-api ""
 pause
 
 bold "5. Retire Python, in an order that never drops a request"
-say "trips-go has 100%. Remove trips-python from the Endpoint first (a new release); its leftover override is ignored."
+say "trips-go has 100%. Deleting trips-python now would break the route that still lists it:"
+run kubectl delete component trips-python -n "$NS" --dry-run=server || true
+say "Refused. First remove it from the Endpoint (a new release). Its leftover override is ignored."
 run kubectl apply -f 03-retire-python.yaml
 wait_ready trips-api
 both trips-api ""
