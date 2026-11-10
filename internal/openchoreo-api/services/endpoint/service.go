@@ -135,6 +135,11 @@ func (s *endpointService) UpdateEndpoint(ctx context.Context, namespaceName stri
 	existing.Spec = endpoint.Spec
 	existing.Labels = endpoint.Labels
 	existing.Annotations = endpoint.Annotations
+	// A caller that read the object can save over only that version, so a
+	// change made since is refused as a conflict instead of overwritten.
+	if endpoint.ResourceVersion != "" {
+		existing.ResourceVersion = endpoint.ResourceVersion
+	}
 
 	// Preserve special labels
 	if existing.Labels == nil {
