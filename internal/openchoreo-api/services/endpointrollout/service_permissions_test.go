@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	openchoreov1alpha1 "github.com/openchoreo/openchoreo/api/v1alpha1"
 	authzcore "github.com/openchoreo/openchoreo/internal/authz/core"
@@ -165,4 +166,38 @@ func TestPermissions_PlanChangesNeedEveryEnvironment(t *testing.T) {
 	require.NoError(t, c.Update(ctx, ep))
 	_, err = svc.Start(ctx, ns, epName, StartRequest{Rollout: canaryPlan()})
 	hidden(t, err)
+}
+
+// A binding the caller can't view, created after the first visibility check,
+// is caught before the Endpoint is saved.
+func TestPermissions_FinishRechecksEveryEnvironmentBeforeTheSave(t *testing.T) {
+	ctx := testutil.AuthzContext()
+	lists := 0
+	_, c := interceptedFixture(t, true, func(store client.WithWatch) interceptor.Funcs {
+		return interceptor.Funcs{
+			List: func(ctx context.Context, _ client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*openchoreov1alpha1.EndpointReleaseBindingList); ok {
+					if lists++; lists == 3 {
+						staging := testutil.NewEndpointReleaseBinding(ns, project, epName, "staging", epName+"-staging")
+						staging.Spec.EndpointRelease = release
+						require.NoError(t, store.Create(ctx, staging))
+					}
+				}
+				return store.List(ctx, list, opts...)
+			},
+		}
+	})
+	logger := testutil.TestLogger()
+	pdp := hidesStaging{}
+	svc := NewService(endpointsvc.NewServiceWithAuthz(c, pdp, logger), endpointreleasesvc.NewServiceWithAuthz(c, pdp, logger),
+		endpointreleasebindingsvc.NewServiceWithAuthz(c, pdp, logger), endpointreleasebindingsvc.NewService(c, logger),
+		endpointtypesvc.NewService(c, logger), clusterendpointtypesvc.NewService(c, logger), logger)
+
+	_, err := svc.Finish(ctx, ns, epName, FinishRequest{Keep: "stable"})
+	var conflictErr *ConflictError
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Contains(t, conflictErr.Msg, "1 of this Endpoint's environments aren't visible to you")
+	ep := &openchoreov1alpha1.Endpoint{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: epName}, ep))
+	assert.NotNil(t, ep.Spec.Rollout, "nothing is finished")
 }

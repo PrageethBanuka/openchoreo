@@ -382,9 +382,13 @@ func TestOverrides_KeepsRatiosAboveTheMaximumWeight(t *testing.T) {
 		{Name: "legacy", Weight: ptr(int32(300000))},
 	}
 
+	var atZero []openchoreov1alpha1.EndpointBackendOverride
 	for _, stage := range Stages(r) {
 		got, err := Overrides(r, refs, current, stage)
 		require.NoError(t, err)
+		if stage.Index == 0 {
+			atZero = got
+		}
 		w := weightsOf(got)
 		for name, v := range w {
 			assert.LessOrEqual(t, v, int32(maxWeight), "%s at step %d", name, stage.Index)
@@ -394,5 +398,5 @@ func TestOverrides_KeepsRatiosAboveTheMaximumWeight(t *testing.T) {
 			"legacy keeps its fifth of the traffic at step %d", stage.Index)
 		assert.Equal(t, stage.Index, Position(r, refs, got))
 	}
-	assert.Equal(t, 1, Next(r, refs, nil))
+	assert.Equal(t, 1, Next(r, refs, atZero), "from the scaled-down step 0, the next step is 1")
 }

@@ -18,8 +18,9 @@ import (
 
 const maxWeight = 1_000_000
 
-// Stage is one stop of a rollout: each candidate's percent. Stage 0 has every
-// candidate at 0, so all traffic is on stable.
+// Stage is one stop of a rollout: each candidate's percent. Stage 0 sets every
+// candidate's weight or mirror share to 0; requests a candidate's match
+// selects still reach it, and backends outside the rollout keep their share.
 type Stage struct {
 	Index    int                                             `json:"index"`
 	Backends []openchoreov1alpha1.EndpointRolloutStepBackend `json:"backends"`

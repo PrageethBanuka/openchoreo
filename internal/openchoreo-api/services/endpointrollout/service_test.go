@@ -79,6 +79,7 @@ func interceptedFixture(t *testing.T, withPlan bool, funcs func(store client.Wit
 	b := testutil.NewEndpointReleaseBinding(ns, project, epName, "dev", epName+"-dev")
 	b.Spec.EndpointRelease = release
 	b.Status.Backends = reported()
+	b.Status.Conditions = reconciled()
 	release2 := rel.DeepCopy()
 	release2.Name = release + "-next"
 	c := testutil.NewFakeClient(ep, rel, release2, b)
@@ -348,6 +349,7 @@ func TestStep_ReadsEachReleaseAndTheBindingsOnce(t *testing.T) {
 	staging := testutil.NewEndpointReleaseBinding(ns, project, epName, "staging", epName+"-staging")
 	staging.Spec.EndpointRelease = release
 	staging.Status.Backends = reported()
+	staging.Status.Conditions = reconciled()
 	require.NoError(t, c.Create(ctx, staging))
 
 	status, err := svc.Step(ctx, ns, epName, StepRequest{Environment: "dev"})
@@ -442,6 +444,13 @@ func reported() []openchoreov1alpha1.ResolvedEndpointBackend {
 	return []openchoreov1alpha1.ResolvedEndpointBackend{deployed("stable", 100), deployed("v2", 0)}
 }
 
+// reconciled is the condition a binding reports once the controller has
+// resolved the backends of its current spec.
+func reconciled() []metav1.Condition {
+	return []metav1.Condition{{Type: "BackendsResolved", Status: metav1.ConditionTrue, Reason: "BackendsResolved",
+		LastTransitionTime: metav1.Now()}}
+}
+
 func deployed(name string, weight int32) openchoreov1alpha1.ResolvedEndpointBackend {
 	return openchoreov1alpha1.ResolvedEndpointBackend{Name: name, Weight: weight, Resolved: true}
 }
@@ -518,6 +527,7 @@ func stagingOn(t *testing.T, c client.Client, releaseName string) {
 	b := testutil.NewEndpointReleaseBinding(ns, project, epName, "staging", epName+"-staging")
 	b.Spec.EndpointRelease = releaseName
 	b.Status.Backends = reported()
+	b.Status.Conditions = reconciled()
 	require.NoError(t, c.Create(context.Background(), b))
 }
 
@@ -1163,7 +1173,19 @@ func TestFinish_ABTestRefusedOnASplitSetByHand(t *testing.T) {
 	_, err := svc.Abort(ctx, ns, epName, AbortRequest{Environment: "dev"})
 	require.NoError(t, err)
 	_, err = svc.Finish(ctx, ns, epName, FinishRequest{Keep: "v2"})
-	assert.NoError(t, err, "after the abort v2 takes stable's whole share")
+	var conflictErr *ConflictError
+	require.ErrorAs(t, err, &conflictErr, "the abort wrote stable's weight next to legacy's, not the 1 the release gives v2")
+	assert.Contains(t, conflictErr.Msg, "move all of stable's weight to v2 there first")
+
+	// dev ships v2 by hand.
+	w := overridesOf(t, c)
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: epName + "-dev"}, b))
+	b.Spec.BackendOverrides = []openchoreov1alpha1.EndpointBackendOverride{
+		{Name: "stable", Weight: ptr(int32(0))}, {Name: "v2", Weight: ptr(w["stable"])}, {Name: "legacy", Weight: ptr(w["legacy"])},
+	}
+	require.NoError(t, c.Update(ctx, b))
+	_, err = svc.Finish(ctx, ns, epName, FinishRequest{Keep: "v2"})
+	assert.NoError(t, err, "shipped, v2's own weight carries over")
 }
 
 func TestStep_RefusedWhereThePinnedTypeCantRenderTheShare(t *testing.T) {
@@ -1362,4 +1384,96 @@ func TestStart_ReturnsTheSavedEndpointWhenItsStatusCantBeRead(t *testing.T) {
 	ep := &openchoreov1alpha1.Endpoint{}
 	require.NoError(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: epName}, ep))
 	assert.NotNil(t, ep.Spec.Rollout)
+}
+
+func TestFinish_KeepsStablesZeroWhereNothingHasWeight(t *testing.T) {
+	ctx := context.Background()
+	svc, c := fixture(t, true)
+	// dev was switched off by hand; its route stays as it was until a
+	// backend gets weight again.
+	b := &openchoreov1alpha1.EndpointReleaseBinding{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: epName + "-dev"}, b))
+	b.Spec.BackendOverrides = []openchoreov1alpha1.EndpointBackendOverride{
+		{Name: "stable", Weight: ptr(int32(0))}, {Name: "v2", Weight: ptr(int32(0))},
+	}
+	require.NoError(t, c.Update(ctx, b))
+	serve(t, c, deployed("stable", 0), deployed("v2", 0))
+
+	_, err := svc.Finish(ctx, ns, epName, FinishRequest{Keep: "stable"})
+	require.NoError(t, err)
+	assert.Equal(t, []openchoreov1alpha1.EndpointBackendOverride{{Name: "stable", Weight: ptr(int32(0))}}, devOverrides(t, c),
+		"dropping stable's 0 would send it traffic dev doesn't route now")
+}
+
+func TestStart_RefusedWhereTheCandidateAlreadyGetsTraffic(t *testing.T) {
+	ctx := context.Background()
+	svc, c := fixture(t, false)
+	b := &openchoreov1alpha1.EndpointReleaseBinding{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: epName + "-dev"}, b))
+	b.Spec.BackendOverrides = []openchoreov1alpha1.EndpointBackendOverride{{Name: "v2", Weight: ptr(int32(10))}}
+	require.NoError(t, c.Update(ctx, b))
+
+	for _, dryRun := range []bool{true, false} {
+		_, err := svc.Start(ctx, ns, epName, StartRequest{Rollout: canaryPlan(), DryRun: dryRun})
+		var conflictErr *ConflictError
+		require.ErrorAs(t, err, &conflictErr)
+		assert.Contains(t, conflictErr.Msg, "v2 already gets traffic in dev")
+	}
+	assert.Equal(t, map[string]int32{"v2": 10}, overridesOf(t, c), "the override isn't removed behind the caller's back")
+
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: epName + "-dev"}, b))
+	b.Spec.BackendOverrides = nil
+	require.NoError(t, c.Update(ctx, b))
+	_, err := svc.Start(ctx, ns, epName, StartRequest{Rollout: canaryPlan()})
+	assert.NoError(t, err, "v2's header match alone doesn't count")
+}
+
+func TestStep_RefusedWhereStableIsUnresolvedByItsReleaseWeight(t *testing.T) {
+	ctx := context.Background()
+	svc, c := fixture(t, true)
+	asMirror(t, c)
+	rel := &openchoreov1alpha1.EndpointRelease{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: release}, rel))
+	rel.Spec.BackendRefs[1].Match = nil
+	rel.Spec.BackendRefs[1].Mirror = &openchoreov1alpha1.EndpointMirror{Percent: 0}
+	require.NoError(t, c.Update(ctx, rel))
+	serve(t, c, gone("stable", 1), deployed("v2", 0))
+
+	_, err := svc.Step(ctx, ns, epName, StepRequest{Environment: "dev"})
+	var conflictErr *ConflictError
+	require.ErrorAs(t, err, &conflictErr, "the mirror step sets only v2's share; stable keeps the release's weight")
+	assert.Contains(t, conflictErr.Msg, "stable, which isn't deployed in dev")
+}
+
+func TestStep_WaitsForAReportOfTheCurrentSpec(t *testing.T) {
+	ctx := context.Background()
+	svc, c := fixture(t, true)
+	// dev was pinned again; its status is still the one for the old pin.
+	b := &openchoreov1alpha1.EndpointReleaseBinding{}
+	require.NoError(t, c.Get(ctx, client.ObjectKey{Namespace: ns, Name: epName + "-dev"}, b))
+	b.Generation = 2
+	b.Status.Conditions[0].ObservedGeneration = 1
+	require.NoError(t, c.Update(ctx, b))
+
+	_, err := svc.Step(ctx, ns, epName, StepRequest{Environment: "dev"})
+	var conflictErr *ConflictError
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Contains(t, conflictErr.Msg, "v2, which dev doesn't report yet")
+
+	_, err = svc.Abort(ctx, ns, epName, AbortRequest{Environment: "dev"})
+	assert.NoError(t, err, "back to step 0 doesn't wait for the report")
+}
+
+func TestStep_RefusedWhereAnEnvironmentHasTwoBindings(t *testing.T) {
+	ctx := context.Background()
+	svc, c := fixture(t, true)
+	twin := testutil.NewEndpointReleaseBinding(ns, project, epName, "dev", epName+"-dev-2")
+	twin.Spec.EndpointRelease = release
+	require.NoError(t, c.Create(ctx, twin))
+
+	_, err := svc.Step(ctx, ns, epName, StepRequest{Environment: "dev"})
+	var conflictErr *ConflictError
+	require.ErrorAs(t, err, &conflictErr)
+	assert.Contains(t, conflictErr.Msg, "has 2 bindings in dev ("+epName+"-dev, "+epName+"-dev-2); remove all but one")
+	assert.Empty(t, overridesOf(t, c))
 }

@@ -231,10 +231,43 @@ func (s *service) start(ctx context.Context, namespaceName, endpointName string,
 	if err := s.renderable(ctx, namespaceName, ep); err != nil {
 		return nil, err
 	}
+	if busy, err := s.candidateTraffic(ctx, namespaceName, ep); err != nil || len(busy) > 0 {
+		if err != nil {
+			return nil, err
+		}
+		return nil, conflict("%s; move it to 0 there first, as a rollout starts with no traffic on its candidates",
+			strings.Join(busy, "; "))
+	}
 	if !req.DryRun {
 		s.dropStaleOverrides(ctx, namespaceName, endpointName, candidateNames(ep.Spec.Rollout))
 	}
 	return s.writeEndpoint(ctx, namespaceName, ep, req.DryRun)
+}
+
+// candidateTraffic describes the environments where a new plan's candidate
+// already gets traffic, by its weight or mirror share on the release there,
+// or an override of it. A candidate's match alone doesn't count.
+func (s *service) candidateTraffic(ctx context.Context, namespaceName string, ep *openchoreov1alpha1.Endpoint) ([]string, error) {
+	bindings, err := s.listBindings(ctx, namespaceName, ep.Name)
+	if err != nil {
+		return nil, err
+	}
+	read := releases{}
+	var out []string
+	for i := range bindings {
+		b := &bindings[i]
+		refs, err := s.releaseRefs(ctx, namespaceName, b, read)
+		if err != nil {
+			return nil, err
+		}
+		weights, mirrors := endpointrollout.EffectiveWeights(refs, b.Spec.BackendOverrides)
+		for _, c := range ep.Spec.Rollout.Candidates {
+			if weights[c.Name] > 0 || mirrors[c.Name] > 0 {
+				out = append(out, fmt.Sprintf("%s already gets traffic in %s", c.Name, b.Spec.Environment))
+			}
+		}
+	}
+	return out, nil
 }
 
 // renderable refuses a rollout that uses a routing feature the Endpoint's
@@ -366,53 +399,8 @@ func (s *service) finish(
 	if err != nil {
 		return nil, "", nil, err
 	}
-	if blocked := notRouting(bindings); len(blocked) > 0 {
-		return nil, "", nil, conflict("%s; fix that first, as what it routes now can't be read",
-			strings.Join(blocked, "; "))
-	}
-	if r.Strategy == openchoreov1alpha1.EndpointRolloutABTest {
-		split, err := s.splitByHand(ctx, namespaceName, bindings, r)
-		if err != nil {
-			return nil, "", nil, err
-		}
-		if len(split) > 0 {
-			return nil, "", nil, conflict("%s; abort there, or ship the candidate there, first", strings.Join(split, "; "))
-		}
-	}
-	switch {
-	case r.Strategy != openchoreov1alpha1.EndpointRolloutABTest:
-		serving, err := s.serving(ctx, namespaceName, bindings, leaving)
-		if err != nil {
-			return nil, "", nil, err
-		}
-		if len(serving) > 0 {
-			return nil, "", nil, conflict("%s still gets traffic; move it to 0%% there first", strings.Join(serving, ", "))
-		}
-	case req.Keep == r.Stable:
-		// An A/B candidate keeps its match's requests until the end, so it
-		// may leave with traffic, but stable must have some to take them.
-		shipped, err := s.shippedAway(ctx, namespaceName, bindings, r)
-		if err != nil {
-			return nil, "", nil, err
-		}
-		if len(shipped) > 0 {
-			return nil, "", nil, conflict("%s; abort there first, or finish keeping the candidate", strings.Join(shipped, "; "))
-		}
-	default:
-		held, err := s.heldByOverride(ctx, namespaceName, bindings, req.Keep)
-		if err != nil {
-			return nil, "", nil, err
-		}
-		if len(held) > 0 {
-			return nil, "", nil, conflict("%s; deploy the latest release there first, as clearing %s's 0 would send it traffic before then",
-				strings.Join(held, "; "), req.Keep)
-		}
-	}
-	if req.Keep != r.Stable {
-		if gone := unresolved(bindings, req.Keep); len(gone) > 0 {
-			return nil, "", nil, conflict("%s isn't deployed in %s; deploy it there first, as the finished release sends it %s's traffic",
-				req.Keep, strings.Join(gone, ", "), r.Stable)
-		}
+	if err := s.finishChecks(ctx, namespaceName, r, bindings, req.Keep, leaving); err != nil {
+		return nil, "", nil, err
 	}
 	// A step saved since the bindings were read could change what they
 	// route. Kubernetes can't save the Endpoint on condition of the bindings,
@@ -420,6 +408,11 @@ func (s *service) finish(
 	// when any moved.
 	if !req.DryRun {
 		if err := s.bindingsUnchanged(ctx, namespaceName, ep.Name, bindings); err != nil {
+			return nil, "", nil, err
+		}
+		// An environment hidden from the caller and created since the first
+		// check is in no list the checks read.
+		if err := s.seesEveryEnvironment(ctx, namespaceName, ep.Name); err != nil {
 			return nil, "", nil, err
 		}
 	}
@@ -430,6 +423,116 @@ func (s *service) finish(
 	ep.Spec.Rollout = nil
 	status, err := s.writeEndpoint(ctx, namespaceName, ep, req.DryRun)
 	return status, r.Strategy, leaving, err
+}
+
+// finishChecks refuses a finish that would move traffic in an environment.
+// It only reads, sharing one read of each release.
+func (s *service) finishChecks(
+	ctx context.Context, namespaceName string, r *openchoreov1alpha1.EndpointRollout,
+	bindings []openchoreov1alpha1.EndpointReleaseBinding, keep string, leaving []string,
+) error {
+	if blocked := notRouting(bindings); len(blocked) > 0 {
+		return conflict("%s; fix that first, as what it routes now can't be read", strings.Join(blocked, "; "))
+	}
+	read := releases{}
+	if r.Strategy == openchoreov1alpha1.EndpointRolloutABTest {
+		split, err := s.splitByHand(ctx, namespaceName, bindings, r, read)
+		if err != nil {
+			return err
+		}
+		if len(split) > 0 {
+			return conflict("%s; abort there, or ship the candidate there, first", strings.Join(split, "; "))
+		}
+	}
+	switch {
+	case r.Strategy != openchoreov1alpha1.EndpointRolloutABTest:
+		serving, err := s.serving(ctx, namespaceName, bindings, leaving, read)
+		if err != nil {
+			return err
+		}
+		if len(serving) > 0 {
+			return conflict("%s still gets traffic; move it to 0%% there first", strings.Join(serving, ", "))
+		}
+	case keep == r.Stable:
+		// An A/B candidate keeps its match's requests until the end, so it
+		// may leave with traffic, but stable must have some to take them.
+		shipped, err := s.shippedAway(ctx, namespaceName, bindings, r, read)
+		if err != nil {
+			return err
+		}
+		if len(shipped) > 0 {
+			return conflict("%s; abort there first, or finish keeping the candidate", strings.Join(shipped, "; "))
+		}
+	default:
+		held, err := s.heldByOverride(ctx, namespaceName, bindings, keep, read)
+		if err != nil {
+			return err
+		}
+		if len(held) > 0 {
+			return conflict("%s; deploy the latest release there first, as clearing %s's 0 would send it traffic before then",
+				strings.Join(held, "; "), keep)
+		}
+	}
+	if keep != r.Stable {
+		if gone := unresolved(bindings, keep); len(gone) > 0 {
+			return conflict("%s isn't deployed in %s; deploy it there first, as the finished release sends it %s's traffic",
+				keep, strings.Join(gone, ", "), r.Stable)
+		}
+	}
+	moved, err := s.shareMoves(ctx, namespaceName, bindings, r, keep, read)
+	if err != nil {
+		return err
+	}
+	if len(moved) > 0 {
+		return conflict("%s; move all of %s's weight to %s there first, so its share carries over",
+			strings.Join(moved, "; "), r.Stable, keep)
+	}
+	return nil
+}
+
+// shareMoves describes the environments where the kept backend would not get
+// the share stable and the candidates have now once a finished release is
+// deployed there. Overrides an Abort scaled stay, while the release gives an
+// A/B candidate kept from step 0 stable's own weight, which can be far
+// smaller than the scaled ones next to it.
+func (s *service) shareMoves(
+	ctx context.Context, namespaceName string, bindings []openchoreov1alpha1.EndpointReleaseBinding,
+	r *openchoreov1alpha1.EndpointRollout, keep string, read releases,
+) ([]string, error) {
+	inRollout := append([]string{r.Stable}, candidateNames(r)...)
+	var out []string
+	for i := range bindings {
+		b := &bindings[i]
+		refs, err := s.releaseRefs(ctx, namespaceName, b, read)
+		if err != nil {
+			return nil, err
+		}
+		if len(refs) == 0 || len(endpointrollout.Missing(r, refs)) > 0 {
+			continue
+		}
+		finished, leaving, err := endpointrollout.Finish(r, refs, keep)
+		if err != nil {
+			return nil, err
+		}
+		now, _ := endpointrollout.EffectiveWeights(refs, b.Spec.BackendOverrides)
+		then, _ := endpointrollout.EffectiveWeights(finished, finishedOverrides(refs, b.Spec.BackendOverrides, keep, leaving))
+		var pair, total, totalThen int64
+		for _, ref := range refs {
+			total += int64(now[ref.Name])
+			if slices.Contains(inRollout, ref.Name) {
+				pair += int64(now[ref.Name])
+			}
+		}
+		for _, ref := range finished {
+			totalThen += int64(then[ref.Name])
+		}
+		if total == 0 || totalThen == 0 || int64(then[keep])*total == pair*totalThen {
+			continue
+		}
+		out = append(out, fmt.Sprintf("in %s, %s would get %.1f%% of the traffic once the finished release is deployed there, not the %.1f%% the rollout's backends get now",
+			b.Spec.Environment, keep, float64(then[keep])*100/float64(totalThen), float64(pair)*100/float64(total)))
+	}
+	return out, nil
 }
 
 // notRouting describes the bindings that can't render their latest change:
@@ -497,8 +600,8 @@ func (s *service) bindingsUnchanged(
 // written may not be applied yet.
 func (s *service) serving(
 	ctx context.Context, namespaceName string, bindings []openchoreov1alpha1.EndpointReleaseBinding, leaving []string,
+	read releases,
 ) ([]string, error) {
-	read := releases{}
 	var out []string
 	for i := range bindings {
 		b := &bindings[i]
@@ -525,9 +628,8 @@ func (s *service) serving(
 // traffic with the candidate wherever the old release is still pinned.
 func (s *service) shippedAway(
 	ctx context.Context, namespaceName string, bindings []openchoreov1alpha1.EndpointReleaseBinding,
-	r *openchoreov1alpha1.EndpointRollout,
+	r *openchoreov1alpha1.EndpointRollout, read releases,
 ) ([]string, error) {
-	read := releases{}
 	var out []string
 	for i := range bindings {
 		b := &bindings[i]
@@ -555,9 +657,8 @@ func (s *service) shippedAway(
 // the pair's share when the finished release gives it the whole share.
 func (s *service) splitByHand(
 	ctx context.Context, namespaceName string, bindings []openchoreov1alpha1.EndpointReleaseBinding,
-	r *openchoreov1alpha1.EndpointRollout,
+	r *openchoreov1alpha1.EndpointRollout, read releases,
 ) ([]string, error) {
-	read := releases{}
 	var out []string
 	for i := range bindings {
 		b := &bindings[i]
@@ -584,8 +685,8 @@ func (s *service) splitByHand(
 // release is deployed.
 func (s *service) heldByOverride(
 	ctx context.Context, namespaceName string, bindings []openchoreov1alpha1.EndpointReleaseBinding, name string,
+	read releases,
 ) ([]string, error) {
-	read := releases{}
 	var out []string
 	for i := range bindings {
 		b := &bindings[i]
@@ -697,23 +798,32 @@ func (s *service) clearFinishedOverrides(ctx context.Context, namespaceName, end
 			if err != nil {
 				return nil, false, err
 			}
-			own, _ := endpointrollout.EffectiveWeights(refs, nil)
-			kept := slices.DeleteFunc(slices.Clone(b.Spec.BackendOverrides), func(o openchoreov1alpha1.EndpointBackendOverride) bool {
-				return holdsAtZero([]openchoreov1alpha1.EndpointBackendOverride{o}, o.Name) &&
-					slices.Contains(leaving, o.Name) && own[o.Name] == 0
-			})
-			after, _ := endpointrollout.EffectiveWeights(refs, kept)
-			alone := !slices.ContainsFunc(refs, func(ref openchoreov1alpha1.EndpointBackendRef) bool {
-				return ref.Name != keep && after[ref.Name] > 0
-			})
-			kept = slices.DeleteFunc(kept, func(o openchoreov1alpha1.EndpointBackendOverride) bool {
-				if o.Name != keep || o.Mirror != nil || o.Weight == nil {
-					return false
-				}
-				return (alone && own[keep] > 0) || (*o.Weight == 0 && own[keep] == 0)
-			})
+			kept := finishedOverrides(refs, b.Spec.BackendOverrides, keep, leaving)
 			return kept, len(kept) != len(b.Spec.BackendOverrides), nil
 		})
+}
+
+// finishedOverrides is what clearFinishedOverrides keeps of a binding's
+// overrides on the release with refs.
+func finishedOverrides(
+	refs []openchoreov1alpha1.EndpointBackendRef, overrides []openchoreov1alpha1.EndpointBackendOverride,
+	keep string, leaving []string,
+) []openchoreov1alpha1.EndpointBackendOverride {
+	own, _ := endpointrollout.EffectiveWeights(refs, nil)
+	kept := slices.DeleteFunc(slices.Clone(overrides), func(o openchoreov1alpha1.EndpointBackendOverride) bool {
+		return holdsAtZero([]openchoreov1alpha1.EndpointBackendOverride{o}, o.Name) &&
+			slices.Contains(leaving, o.Name) && own[o.Name] == 0
+	})
+	after, _ := endpointrollout.EffectiveWeights(refs, kept)
+	alone := !slices.ContainsFunc(refs, func(ref openchoreov1alpha1.EndpointBackendRef) bool {
+		return ref.Name != keep && after[ref.Name] > 0
+	})
+	return slices.DeleteFunc(kept, func(o openchoreov1alpha1.EndpointBackendOverride) bool {
+		if o.Name != keep || o.Mirror != nil || o.Weight == nil {
+			return false
+		}
+		return (alone && *o.Weight > 0 && own[keep] > 0) || (*o.Weight == 0 && own[keep] == 0)
+	})
 }
 
 // editOverrides saves the overrides edit gives each of the Endpoint's
@@ -772,29 +882,34 @@ func withoutMirrors(
 	return kept, changed
 }
 
-// undeployed describes the rollout backends the overrides send traffic to
-// that the environment reports it can't resolve, or doesn't report yet, as
-// before it has reconciled its release. The controller keeps the last route
-// while a backend with traffic is unresolved, so such a step would not apply;
-// one that moves traffic off it does.
+// undeployed describes the rollout backends a step leaves with traffic,
+// including weight the release gives them, that the environment reports it
+// can't resolve, or doesn't report yet. A step forward also needs the report
+// to be for the binding's current spec, so it isn't one from before a new
+// release was pinned; back to step 0 doesn't wait for one. The controller
+// keeps the last route while a backend with traffic is unresolved, so such a
+// step would not apply.
 func undeployed(
 	r *openchoreov1alpha1.EndpointRollout,
 	binding *openchoreov1alpha1.EndpointReleaseBinding,
+	refs []openchoreov1alpha1.EndpointBackendRef,
+	stage endpointrollout.Stage,
 	overrides []openchoreov1alpha1.EndpointBackendOverride,
 ) []string {
-	inRollout := append([]string{r.Stable}, candidateNames(r)...)
+	weights, mirrors := endpointrollout.EffectiveWeights(refs, overrides)
+	c := meta.FindStatusCondition(binding.Status.Conditions, "BackendsResolved")
+	current := stage.Index == 0 || (c != nil && c.ObservedGeneration == binding.Generation)
 	var gone []string
-	for _, o := range overrides {
-		traffic := (o.Weight != nil && *o.Weight > 0) || (o.Mirror != nil && o.Mirror.Percent > 0)
-		if !traffic || !slices.Contains(inRollout, o.Name) {
+	for _, name := range append([]string{r.Stable}, candidateNames(r)...) {
+		if weights[name] == 0 && mirrors[name] == 0 {
 			continue
 		}
 		i := slices.IndexFunc(binding.Status.Backends, func(b openchoreov1alpha1.ResolvedEndpointBackend) bool {
-			return b.Name == o.Name
+			return b.Name == name
 		})
-		if i < 0 {
+		if i < 0 || !current {
 			gone = append(gone, fmt.Sprintf("%s, which %s doesn't report yet; wait until it serves its latest change",
-				o.Name, binding.Spec.Environment))
+				name, binding.Spec.Environment))
 			continue
 		}
 		if binding.Status.Backends[i].Resolved {
@@ -804,7 +919,7 @@ func undeployed(
 		if reason == "" {
 			reason = binding.Status.Backends[i].Reason
 		}
-		gone = append(gone, fmt.Sprintf("%s, which isn't deployed in %s (%s)", o.Name, binding.Spec.Environment, reason))
+		gone = append(gone, fmt.Sprintf("%s, which isn't deployed in %s (%s)", name, binding.Spec.Environment, reason))
 	}
 	return gone
 }
@@ -851,7 +966,7 @@ func (s *service) setStage(
 	if err := s.typeRenders(ctx, namespaceName, env, after); err != nil {
 		return nil, err
 	}
-	if gone := undeployed(ep.Spec.Rollout, env.binding, after); len(gone) > 0 {
+	if gone := undeployed(ep.Spec.Rollout, env.binding, env.refs, stage, after); len(gone) > 0 {
 		return nil, conflict("this step sends traffic to %s; deploy it there first, or move traffic away from it",
 			strings.Join(gone, " and "))
 	}
@@ -963,6 +1078,15 @@ func (s *service) environment(ctx context.Context, namespaceName string, ep *ope
 	bindings, err := s.listBindings(ctx, namespaceName, ep.Name)
 	if err != nil {
 		return nil, err
+	}
+	var names []string
+	for i := range bindings {
+		if bindings[i].Spec.Environment == name {
+			names = append(names, bindings[i].Name)
+		}
+	}
+	if len(names) > 1 {
+		return nil, conflict("%s has %d bindings in %s (%s); remove all but one", ep.Name, len(names), name, strings.Join(names, ", "))
 	}
 	read := releases{}
 	for i := range bindings {
