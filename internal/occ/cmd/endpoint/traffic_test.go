@@ -59,8 +59,12 @@ func TestTrafficGet(t *testing.T) {
 			gen.EndpointBackendOverride{Name: "trips-go", Weight: ptr.To[int32](5)},
 			gen.EndpointBackendOverride{Name: "trips-java", Weight: ptr.To[int32](10)}),
 		tripsBinding("staging", gen.EndpointBackendOverride{Name: "trips-java", Weight: ptr.To[int32](10)}),
+		tripsBinding("production", gen.EndpointBackendOverride{Name: "trips-go", Match: &gen.EndpointMatch{
+			Path: &gen.EndpointPathMatch{Value: "/beta"},
+		}}),
 	)
-	expectRelease(mc)
+	mc.EXPECT().GetEndpointRelease(mock.Anything, "acme", "trips-7").
+		Return(&gen.EndpointRelease{Spec: &gen.EndpointReleaseSpec{BackendRefs: tripsRefs()}}, nil).Times(3)
 
 	out := testutil.CaptureStdout(t, func() {
 		require.NoError(t, New(mc).TrafficGet(TrafficGetParams{Namespace: "acme", EndpointName: "trips"}))
@@ -70,6 +74,27 @@ func TestTrafficGet(t *testing.T) {
 	assert.Regexp(t, `development\s+.*own split`, out)
 	assert.Regexp(t, `staging\s+.*default split`, out, "an override for a backend the release lacks doesn't count")
 	assert.Contains(t, out, "trips-go gets requests with header x-preview: true")
+	assert.Regexp(t, `production\s+.*own split`, out, "its own condition makes it differ")
+	assert.Contains(t, out, "production's own conditions:\n  trips-go gets requests with path /beta")
+}
+
+func TestTrafficSet_EnvironmentKeepsOwnConditions(t *testing.T) {
+	mc := mocks.NewMockInterface(t)
+	expectBindings(mc, tripsBinding("development", gen.EndpointBackendOverride{Name: "trips-go", Match: &gen.EndpointMatch{
+		Path: &gen.EndpointPathMatch{Value: "/beta"},
+	}}))
+	expectRelease(mc)
+	mc.EXPECT().UpdateEndpointReleaseBinding(mock.Anything, "acme", "trips-development", mock.MatchedBy(func(b gen.EndpointReleaseBinding) bool {
+		o := *b.Spec.BackendOverrides
+		return len(o) == 3 && o[2].Name == "trips-go" && *o[2].Weight == 5 && o[2].Match.Path.Value == "/beta"
+	})).Return(&gen.EndpointReleaseBinding{}, nil)
+
+	testutil.CaptureStdout(t, func() {
+		require.NoError(t, New(mc).TrafficSet(TrafficSetParams{
+			Namespace: "acme", EndpointName: "trips", Environment: "development",
+			Split: map[string]int32{"trips-python": 45, "trips-stale": 50, "trips-go": 5},
+		}))
+	})
 }
 
 func TestTrafficSet_Environment(t *testing.T) {
@@ -200,4 +225,41 @@ func TestParseSplit(t *testing.T) {
 		_, err := parseSplit([]string{bad})
 		assert.Error(t, err, bad)
 	}
+}
+
+func TestTrafficSet_EnvironmentKeepsMatchesTheReleaseIgnores(t *testing.T) {
+	// trips-python has no match in trips-7; its override applies again once a
+	// release gives it one.
+	mc := mocks.NewMockInterface(t)
+	expectBindings(mc, tripsBinding("development", gen.EndpointBackendOverride{Name: "trips-python", Match: &gen.EndpointMatch{
+		Path: &gen.EndpointPathMatch{Value: "/beta"},
+	}}))
+	expectRelease(mc)
+	mc.EXPECT().UpdateEndpointReleaseBinding(mock.Anything, "acme", "trips-development", mock.MatchedBy(func(b gen.EndpointReleaseBinding) bool {
+		o := *b.Spec.BackendOverrides
+		return o[0].Name == "trips-python" && o[0].Match != nil && o[0].Match.Path.Value == "/beta"
+	})).Return(&gen.EndpointReleaseBinding{}, nil)
+
+	testutil.CaptureStdout(t, func() {
+		require.NoError(t, New(mc).TrafficSet(TrafficSetParams{
+			Namespace: "acme", EndpointName: "trips", Environment: "development",
+			Split: map[string]int32{"trips-python": 45, "trips-stale": 50, "trips-go": 5},
+		}))
+	})
+}
+
+func TestTrafficGet_AMatchEqualToTheReleaseIsNotOwn(t *testing.T) {
+	mc := mocks.NewMockInterface(t)
+	mc.EXPECT().GetEndpoint(mock.Anything, "acme", "trips").Return(tripsEndpoint(), nil)
+	exact := gen.EndpointHeaderMatchTypeExact
+	expectBindings(mc, tripsBinding("staging", gen.EndpointBackendOverride{Name: "trips-go", Match: &gen.EndpointMatch{
+		Headers: &[]gen.EndpointHeaderMatch{{Name: "X-Preview", Type: &exact, Value: "true"}},
+	}}))
+	expectRelease(mc)
+
+	out := testutil.CaptureStdout(t, func() {
+		require.NoError(t, New(mc).TrafficGet(TrafficGetParams{Namespace: "acme", EndpointName: "trips"}))
+	})
+	assert.Regexp(t, `staging\s+.*default split`, out)
+	assert.NotContains(t, out, "own conditions")
 }

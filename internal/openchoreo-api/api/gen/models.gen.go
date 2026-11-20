@@ -2134,8 +2134,13 @@ type Endpoint struct {
 	Status *EndpointStatus `json:"status,omitempty"`
 }
 
-// EndpointBackendOverride Environment-specific values for one backend.
+// EndpointBackendOverride Environment-specific values for one backend. A mirror only receives copies, so set weight or mirror, not both, and match or mirror, not both.
 type EndpointBackendOverride struct {
+	// Match Conditions a request must meet to go to this backend before any weighted
+	// split. All set conditions must hold. A backend with a match gets the
+	// requests that meet it in addition to its weighted share.
+	Match *EndpointMatch `json:"match,omitempty"`
+
 	// Mirror Copies a share of the requests to this backend. Its answers are discarded.
 	// A mirror backend has weight 0 and no match.
 	Mirror *EndpointMirror `json:"mirror,omitempty"`

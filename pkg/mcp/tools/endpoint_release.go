@@ -263,14 +263,16 @@ func endpointBackendOverridesProperty() map[string]any {
 		"type": "array",
 		"description": "Optional: this environment's own split, by backend name, replacing the whole list; " +
 			"an empty list clears it so the release's split applies. Give the weights as whole percentages " +
-			"that add up to 100, one for every backend that takes a share, and a mirror's copy share as mirror. " +
-			"Set weight or mirror, not both. Entries for a backend the pinned release does not have are " +
+			"that add up to 100, one for every backend that takes a share, a mirror's copy share as mirror, " +
+			"and this environment's own conditions for a backend that has a match in the release as match. " +
+			"Set weight or mirror, not both, and match or mirror, not both. Entries for a backend the pinned release does not have are " +
 			"ignored and reported in the BackendOverridesApplied condition.",
 		"items": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"name":   stringProperty("Backend name in the release"),
 				"weight": map[string]any{"type": "integer", "description": "Relative share of traffic; 0 sends none"},
+				"match":  overrideMatchProperty(),
 				"mirror": overrideMirrorProperty(),
 			},
 			"required": []string{"name"},
@@ -283,5 +285,13 @@ func overrideMirrorProperty() map[string]any {
 	p := endpointMirrorProperty()
 	p["description"] = "Optional: the share of requests to copy to this backend, which must be a mirror in the " +
 		"pinned release. Set it instead of weight."
+	return p
+}
+
+// overrideMatchProperty is an override's conditions, replacing the release's.
+func overrideMatchProperty() map[string]any {
+	p := endpointMatchProperty()
+	p["description"] = "Optional: this environment's conditions for the backend, replacing the release's. The " +
+		"backend must have a match in the pinned release."
 	return p
 }

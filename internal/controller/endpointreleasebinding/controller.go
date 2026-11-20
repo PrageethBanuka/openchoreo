@@ -170,6 +170,13 @@ func (r *Reconciler) reconcile(ctx context.Context, old, binding *openchoreov1al
 		markSyncedFalse(binding, ReasonOverrideUnsupportedByType, "RenderedRelease not updated until the overrides fit the type")
 		return ctrl.Result{}, nil
 	}
+	if problems := overrideMatchProblems(binding, in.release); len(problems) > 0 {
+		msg := "spec.backendOverrides match can't be rendered: " + strings.Join(problems, "; ")
+		controller.MarkFalseCondition(binding, ConditionBackendsResolved, ReasonOverrideMatchInvalid, msg)
+		controller.MarkFalseCondition(binding, ConditionBackendOverridesApplied, ReasonOverrideMatchInvalid, msg)
+		markSyncedFalse(binding, ReasonOverrideMatchInvalid, "RenderedRelease not updated until the overrides' matches are valid")
+		return ctrl.Result{}, nil
+	}
 	controller.MarkTrueCondition(binding, ConditionBackendsResolved, ReasonBackendsResolved,
 		fmt.Sprintf("%d backend(s) resolved", len(resolved.backends)))
 

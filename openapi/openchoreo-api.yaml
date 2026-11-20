@@ -12909,9 +12909,15 @@ components:
 
     EndpointBackendOverride:
       type: object
-      description: Environment-specific values for one backend.
+      description: >-
+        Environment-specific values for one backend. A mirror only receives copies, so set
+        weight or mirror, not both, and match or mirror, not both.
       required:
         - name
+      not:
+        anyOf:
+          - required: [weight, mirror]
+          - required: [match, mirror]
       properties:
         name:
           type: string
@@ -12925,6 +12931,8 @@ components:
           minimum: 0
           maximum: 1000000
           example: 25
+        match:
+          $ref: '#/components/schemas/EndpointMatch'
         mirror:
           $ref: '#/components/schemas/EndpointMirror'
 

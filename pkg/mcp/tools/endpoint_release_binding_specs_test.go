@@ -87,6 +87,7 @@ func deploymentEndpointReleaseBindingSpecs() []toolTestSpec {
 				"backend_overrides": []any{
 					map[string]any{"name": "stable", "weight": 75},
 					map[string]any{"name": "shadow", "mirror": map[string]any{"percent": 10}},
+					map[string]any{"name": "preview", "match": map[string]any{"path": map[string]any{"value": "/beta"}}},
 				},
 			},
 			expectedMethod: "UpdateEndpointReleaseBinding",
@@ -99,8 +100,9 @@ func deploymentEndpointReleaseBindingSpecs() []toolTestSpec {
 					t.Fatalf("Expected backend overrides in the body, got %#v", args[1])
 				}
 				overrides := *body.Spec.BackendOverrides
-				if len(overrides) != 2 || *overrides[0].Weight != 75 || overrides[1].Mirror.Percent != 10 {
-					t.Errorf("Expected stable at 75 and a 10%% shadow copy, got %#v", overrides)
+				if len(overrides) != 3 || *overrides[0].Weight != 75 || overrides[1].Mirror.Percent != 10 ||
+					overrides[2].Match == nil || overrides[2].Match.Path.Value != "/beta" {
+					t.Errorf("Expected stable at 75, a 10%% shadow copy and preview on /beta, got %#v", overrides)
 				}
 			},
 		},

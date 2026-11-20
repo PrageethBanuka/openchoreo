@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
@@ -41,6 +42,7 @@ func (r *Endpoint) TrafficGet(params TrafficGetParams) error {
 		return err
 	}
 
+	var ownConditions strings.Builder
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w, "ENVIRONMENT\tSPLIT\tSOURCE")
 	fmt.Fprintf(w, "(default)\t%s\tEndpoint\n", describeSplit(toBackends(endpoint.Spec.BackendRefs)))
@@ -53,14 +55,19 @@ func (r *Endpoint) TrafficGet(params TrafficGetParams) error {
 			fmt.Fprintf(w, "%s\t-\tnot deployed\n", b.Spec.Environment)
 			continue
 		}
-		release, err := r.releaseBackends(ctx, params.Namespace, *b.Spec.EndpointRelease)
+		refs, err := r.releaseRefs(ctx, params.Namespace, *b.Spec.EndpointRelease)
 		if err != nil {
 			return err
 		}
+		release := toBackends(refs)
 		heeded := endpointtraffic.Heeded(toOverrides(b.Spec.BackendOverrides), release)
+		matches := heededMatches(b.Spec.BackendOverrides, refs)
 		source := "default split"
-		if len(heeded) > 0 {
+		if len(heeded) > 0 || len(matches) > 0 {
 			source = "own split"
+		}
+		if len(matches) > 0 {
+			fmt.Fprintf(&ownConditions, "\n%s's own conditions:\n%s", b.Spec.Environment, describeConditions(matches))
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\n", b.Spec.Environment, describeSplit(endpointtraffic.Effective(release, heeded)), source)
 	}
@@ -70,6 +77,7 @@ func (r *Endpoint) TrafficGet(params TrafficGetParams) error {
 	if conditions := describeConditions(endpoint.Spec.BackendRefs); conditions != "" {
 		fmt.Printf("\nConditions:\n%s", conditions)
 	}
+	fmt.Print(ownConditions.String())
 	return nil
 }
 
@@ -153,10 +161,11 @@ func (r *Endpoint) setEnvironmentSplit(params TrafficSetParams) error {
 	if binding.Spec.EndpointRelease == nil || *binding.Spec.EndpointRelease == "" {
 		return fmt.Errorf("endpoint %q is not deployed in %s yet", params.EndpointName, params.Environment)
 	}
-	release, err := r.releaseBackends(ctx, params.Namespace, *binding.Spec.EndpointRelease)
+	refs, err := r.releaseRefs(ctx, params.Namespace, *binding.Spec.EndpointRelease)
 	if err != nil {
 		return err
 	}
+	release := toBackends(refs)
 	if err := endpointtraffic.Validate(release, params.Split); err != nil {
 		return err
 	}
@@ -173,7 +182,8 @@ func (r *Endpoint) setEnvironmentSplit(params TrafficSetParams) error {
 	for name, v := range params.Split {
 		split[name] = v
 	}
-	overrides := fromOverrides(endpointtraffic.Overrides(release, split))
+	overrides := withMatches(fromOverrides(endpointtraffic.Overrides(release, split)),
+		ownMatches(binding.Spec.BackendOverrides))
 	if len(overrides) == 0 {
 		binding.Spec.BackendOverrides = nil
 	} else {
@@ -197,8 +207,8 @@ func (r *Endpoint) saveBinding(ctx context.Context, namespace string, binding *g
 	return nil
 }
 
-// releaseBackends reads the backends a release froze.
-func (r *Endpoint) releaseBackends(ctx context.Context, namespace, releaseName string) ([]endpointtraffic.Backend, error) {
+// releaseRefs reads the backends a release froze.
+func (r *Endpoint) releaseRefs(ctx context.Context, namespace, releaseName string) ([]gen.EndpointBackendRef, error) {
 	release, err := r.client.GetEndpointRelease(ctx, namespace, releaseName)
 	if err != nil {
 		return nil, err
@@ -206,7 +216,91 @@ func (r *Endpoint) releaseBackends(ctx context.Context, namespace, releaseName s
 	if release.Spec == nil {
 		return nil, fmt.Errorf("endpoint release %q has no spec", releaseName)
 	}
-	return toBackends(release.Spec.BackendRefs), nil
+	return release.Spec.BackendRefs, nil
+}
+
+// heededMatches returns the environment's own conditions, as backend refs:
+// the match overrides that differ from the release's, for backends that have
+// a match in it. The controller ignores the rest, and one equal to the
+// release's changes nothing.
+func heededMatches(overrides *[]gen.EndpointBackendOverride, refs []gen.EndpointBackendRef) []gen.EndpointBackendRef {
+	var out []gen.EndpointBackendRef
+	for _, o := range ownMatches(overrides) {
+		for _, ref := range refs {
+			if ref.Name == o.Name && ref.Match != nil && matchKey(ref.Match) != matchKey(o.Match) {
+				out = append(out, o)
+			}
+		}
+	}
+	return out
+}
+
+// ownMatches returns every match override as a backend ref, including ones
+// the pinned release ignores: they apply again once a release gives the
+// backend a match.
+func ownMatches(overrides *[]gen.EndpointBackendOverride) []gen.EndpointBackendRef {
+	if overrides == nil {
+		return nil
+	}
+	var out []gen.EndpointBackendRef
+	for _, o := range *overrides {
+		if o.Match != nil {
+			out = append(out, gen.EndpointBackendRef{Name: o.Name, Match: o.Match})
+		}
+	}
+	return out
+}
+
+// matchKey identifies a match by the requests it selects: defaults filled
+// in, header names lowercased, a prefix without its trailing slash, and the
+// conditions in any order.
+func matchKey(m *gen.EndpointMatch) string {
+	var parts []string
+	if m.Path != nil {
+		t := string(gen.EndpointPathMatchTypePathPrefix)
+		if m.Path.Type != nil {
+			t = string(*m.Path.Type)
+		}
+		v := m.Path.Value
+		if t == string(gen.EndpointPathMatchTypePathPrefix) && len(v) > 1 {
+			v = strings.TrimSuffix(v, "/")
+		}
+		parts = append(parts, "path\x00"+t+"\x00"+v)
+	}
+	if m.Headers != nil {
+		for _, h := range *m.Headers {
+			t := string(gen.EndpointHeaderMatchTypeExact)
+			if h.Type != nil {
+				t = string(*h.Type)
+			}
+			parts = append(parts, "header\x00"+strings.ToLower(h.Name)+"\x00"+t+"\x00"+h.Value)
+		}
+	}
+	if m.Cookies != nil {
+		for _, c := range *m.Cookies {
+			parts = append(parts, "cookie\x00"+c.Name+"\x00"+c.Value)
+		}
+	}
+	slices.Sort(parts)
+	return strings.Join(parts, "\n")
+}
+
+// withMatches keeps the environment's own conditions on the overrides a
+// split saves, which only carry weights and copies.
+func withMatches(overrides []gen.EndpointBackendOverride, matches []gen.EndpointBackendRef) []gen.EndpointBackendOverride {
+	for _, m := range matches {
+		found := false
+		for i := range overrides {
+			if overrides[i].Name == m.Name {
+				overrides[i].Match = m.Match
+				found = true
+			}
+		}
+		if !found {
+			overrides = append(overrides, gen.EndpointBackendOverride{Name: m.Name, Match: m.Match})
+		}
+	}
+	return overrides
 }
 
 func (r *Endpoint) listBindings(ctx context.Context, namespace, endpointName string) ([]gen.EndpointReleaseBinding, error) {
@@ -250,6 +344,10 @@ func toOverrides(overrides *[]gen.EndpointBackendOverride) []endpointtraffic.Ove
 	}
 	out := make([]endpointtraffic.Override, 0, len(*overrides))
 	for _, o := range *overrides {
+		// A match-only entry sets no share or copy; heededMatches covers it.
+		if o.Weight == nil && o.Mirror == nil {
+			continue
+		}
 		e := endpointtraffic.Override{Name: o.Name, Weight: o.Weight}
 		if o.Mirror != nil {
 			e.Copy = ptr.To(o.Mirror.Percent)
