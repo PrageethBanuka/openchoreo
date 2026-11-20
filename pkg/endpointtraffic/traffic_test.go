@@ -95,10 +95,13 @@ func TestHeededAndEffective(t *testing.T) {
 
 	got := Effective(trips(), heeded)
 	assert.Equal(t, int32(0), got[0].Weight)
-	assert.Equal(t, int32(50), got[1].Weight, "a backend without an override keeps the release's weight")
+	assert.Equal(t, int32(0), got[1].Weight, "a backend the own split doesn't name gets no share")
 	assert.Equal(t, int32(100), got[2].Weight)
 	assert.Equal(t, int32(40), *got[3].Copy)
 	assert.Equal(t, int32(10), *trips()[3].Copy, "the release is left as it was")
+
+	got = Effective(trips(), []Override{{Name: "trips-shadow", Copy: ptr(40)}})
+	assert.Equal(t, int32(50), got[1].Weight, "without an own split the release's weights apply")
 }
 
 func TestSameRatio(t *testing.T) {

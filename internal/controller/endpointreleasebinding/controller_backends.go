@@ -80,7 +80,7 @@ func (r *Reconciler) resolveBackends(
 	out := &resolvedBackends{matches: map[string]*openchoreov1alpha1.EndpointMatch{}}
 
 	for _, ref := range release.Spec.BackendRefs {
-		weight := effectiveWeight(binding, ref)
+		weight := effectiveWeight(binding, release.Spec.BackendRefs, ref)
 		if m := effectiveMatch(binding, ref); m != nil {
 			out.matches[ref.Name] = m
 		}
@@ -209,19 +209,35 @@ func findOverride(binding *openchoreov1alpha1.EndpointReleaseBinding, name strin
 
 // effectiveWeight returns a backend's weight in the binding's environment: the
 // binding's override for it, or the release's weight (1 when unset, the CRD
-// default). A mirror backend only receives copies, so its weight stays 0
-// whatever an override says.
-func effectiveWeight(binding *openchoreov1alpha1.EndpointReleaseBinding, ref openchoreov1alpha1.EndpointBackendRef) int32 {
+// default). When the environment has its own split, a backend it doesn't
+// name gets 0, so a backend a new release adds takes none of its traffic
+// until it is given a share there. A mirror backend only receives copies,
+// so its weight stays 0 whatever an override says.
+func effectiveWeight(binding *openchoreov1alpha1.EndpointReleaseBinding, refs []openchoreov1alpha1.EndpointBackendRef, ref openchoreov1alpha1.EndpointBackendRef) int32 {
 	if ref.Mirror != nil {
 		return 0
 	}
 	if o := findOverride(binding, ref.Name); o != nil && o.Weight != nil {
 		return *o.Weight
 	}
+	if hasOwnSplit(binding, refs) {
+		return 0
+	}
 	if ref.Weight != nil {
 		return *ref.Weight
 	}
 	return 1
+}
+
+// hasOwnSplit reports whether the binding sets the weight of a backend of
+// the release that takes a share.
+func hasOwnSplit(binding *openchoreov1alpha1.EndpointReleaseBinding, refs []openchoreov1alpha1.EndpointBackendRef) bool {
+	for _, ref := range refs {
+		if o := findOverride(binding, ref.Name); ref.Mirror == nil && o != nil && o.Weight != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // effectiveMirror returns a backend's mirror share in the binding's

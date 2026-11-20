@@ -130,8 +130,29 @@ var _ = Describe("buildRules", func() {
 		weight := int32(50)
 		b.Spec.BackendOverrides = []openchoreov1alpha1.EndpointBackendOverride{{Name: "shadow", Weight: &weight}}
 
-		Expect(effectiveWeight(b, shadow)).To(BeZero(), "a mirror only receives copies")
+		Expect(effectiveWeight(b, []openchoreov1alpha1.EndpointBackendRef{shadow}, shadow)).To(BeZero(), "a mirror only receives copies")
 		Expect(effectiveMirror(b, shadow).Percent).To(Equal(int32(20)))
+	})
+
+	It("gives a backend the environment's own split doesn't name no share", func() {
+		python := componentBackend("trips-python", "trips-python", 50)
+		goRef := componentBackend("trips-go", "trips-go", 0)
+		stale := componentBackend("trips-stale", "trips-stale", 50)
+		refs := []openchoreov1alpha1.EndpointBackendRef{python, goRef, stale}
+		b := newBinding("rules", testRelease)
+		Expect(effectiveWeight(b, refs, stale)).To(Equal(int32(50)), "without an own split the release's weight applies")
+
+		eighty, twenty := int32(80), int32(20)
+		b.Spec.BackendOverrides = []openchoreov1alpha1.EndpointBackendOverride{
+			{Name: "trips-python", Weight: &eighty},
+			{Name: "trips-go", Weight: &twenty},
+		}
+		Expect(effectiveWeight(b, refs, python)).To(Equal(int32(80)))
+		Expect(effectiveWeight(b, refs, goRef)).To(Equal(int32(20)))
+		Expect(effectiveWeight(b, refs, stale)).To(BeZero(), "a backend new to the release joins the own split at 0")
+
+		b.Spec.BackendOverrides = []openchoreov1alpha1.EndpointBackendOverride{{Name: "trips-java", Weight: &eighty}}
+		Expect(effectiveWeight(b, refs, stale)).To(Equal(int32(50)), "an override for a backend the release lacks is no own split")
 	})
 
 	It("reports a weight override on a mirror backend as ignored", func() {

@@ -12927,7 +12927,7 @@ components:
         weight:
           type: integer
           format: int32
-          description: Replaces the release's weight for this backend in this environment.
+          description: Replaces the release's weight for this backend in this environment. When any backend has a weight override, a backend without one gets 0 there.
           minimum: 0
           maximum: 1000000
           example: 25

@@ -181,10 +181,20 @@ func Heeded(overrides []Override, backends []Backend) []Override {
 }
 
 // Effective applies an environment's overrides to the release's backends.
+// When the environment has its own split, a backend it doesn't name gets 0,
+// as the controller applies it.
 func Effective(backends []Backend, overrides []Override) []Backend {
+	ownSplit := slices.ContainsFunc(overrides, func(o Override) bool {
+		return o.Weight != nil && slices.ContainsFunc(backends, func(b Backend) bool {
+			return b.Name == o.Name && !b.Mirror()
+		})
+	})
 	out := make([]Backend, len(backends))
 	for i, b := range backends {
 		out[i] = b
+		if ownSplit && !b.Mirror() {
+			out[i].Weight = 0
+		}
 		for _, o := range overrides {
 			if o.Name != b.Name {
 				continue

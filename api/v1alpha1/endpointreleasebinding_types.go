@@ -65,8 +65,9 @@ type EndpointBackendOverride struct {
 
 	// Weight replaces the release's weight for this backend in this
 	// environment, with the same semantics: relative to the other backends'
-	// weights, and 0 sends no traffic. status.backends reports the effective
-	// weight.
+	// weights, and 0 sends no traffic. When any backend has a weight
+	// override, a backend without one gets 0 in this environment.
+	// status.backends reports the effective weight.
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=1000000

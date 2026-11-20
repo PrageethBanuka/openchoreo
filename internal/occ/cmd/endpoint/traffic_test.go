@@ -70,7 +70,7 @@ func TestTrafficGet(t *testing.T) {
 		require.NoError(t, New(mc).TrafficGet(TrafficGetParams{Namespace: "acme", EndpointName: "trips"}))
 	})
 	assert.Contains(t, out, "trips-python 50% · trips-stale 50% · trips-go 0% · copy 10% → trips-shadow")
-	assert.Contains(t, out, "trips-python 45% · trips-stale 50% · trips-go 5%")
+	assert.Contains(t, out, "trips-python 90% · trips-stale 0% · trips-go 10%", "a backend the own split leaves out gets no share")
 	assert.Regexp(t, `development\s+.*own split`, out)
 	assert.Regexp(t, `staging\s+.*default split`, out, "an override for a backend the release lacks doesn't count")
 	assert.Contains(t, out, "trips-go gets requests with header x-preview: true")

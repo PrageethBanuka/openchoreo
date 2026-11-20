@@ -2148,7 +2148,7 @@ type EndpointBackendOverride struct {
 	// Name Name of the backend in the release.
 	Name string `json:"name"`
 
-	// Weight Replaces the release's weight for this backend in this environment.
+	// Weight Replaces the release's weight for this backend in this environment. When any backend has a weight override, a backend without one gets 0 there.
 	Weight *int32 `json:"weight,omitempty"`
 }
 
