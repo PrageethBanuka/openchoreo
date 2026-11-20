@@ -33,9 +33,8 @@ func loadProgressiveType(t *testing.T, file string) *v1alpha1.EndpointTypeSpec {
 
 // progressiveInput is the stable backend at 90 and the canary at 10, with a
 // preview of the canary under /next, testers reaching it by header, and a 10%
-// mirror to a weight-0 shadow, built as the binding controller does. The path
-// match comes first: an HTTPRoute ranks it ahead of a header-only match
-// anyway, so the sample types refuse the other order.
+// mirror to a weight-0 shadow, built as the binding controller does: the path
+// match first, as the controller sorts rules by how specific they are.
 func progressiveInput(t *testing.T, file string, visibility v1alpha1.EndpointVisibility) *RenderInput {
 	backends := fixtureBackends()
 	shadow := backends[1]
@@ -241,66 +240,6 @@ func keys(m map[string]map[string]any) []string {
 	return out
 }
 
-func TestSampleTypes_RefuseALaterMatchThatOutranksAnEarlierOne(t *testing.T) {
-	for _, file := range []string{"http.yaml", "istio-http.yaml", "cilium-http.yaml", "gamma-httproute.yaml"} {
-		t.Run(file, func(t *testing.T) {
-			input := progressiveInput(t, file, v1alpha1.EndpointVisibilityExternal)
-			if file == "gamma-httproute.yaml" {
-				input.Visibility = []v1alpha1.EndpointVisibility{v1alpha1.EndpointVisibilityNamespace}
-			}
-			input.Rules[0], input.Rules[1] = input.Rules[1], input.Rules[0]
-			_, err := NewPipeline().Render(context.Background(), input)
-			require.ErrorContains(t, err, "can't keep the first-match order")
-
-			// Paths that can't select the same request keep any order.
-			input.Rules[0].Matches = []Match{NewMatch(&PathMatch{Value: "/admin"}, nil, nil)}
-			_, err = NewPipeline().Render(context.Background(), input)
-			require.NoError(t, err)
-
-			// Paths overlap by whole segments.
-			input.Rules[0].Matches = []Match{NewMatch(&PathMatch{Value: "/api"}, nil, nil)}
-			input.Rules[1].Matches = []Match{NewMatch(&PathMatch{Value: "/apiv2"}, nil, nil)}
-			_, err = NewPipeline().Render(context.Background(), input)
-			require.NoError(t, err, "/apiv2 doesn't overlap /api")
-			input.Rules[1].Matches = []Match{NewMatch(&PathMatch{Value: "/api/v2"}, nil, nil)}
-			_, err = NewPipeline().Render(context.Background(), input)
-			require.ErrorContains(t, err, "can't keep the first-match order", "/api/v2 overlaps /api and outranks it")
-		})
-	}
-}
-
-func TestSampleTypes_RankAPrefixWithATrailingSlashAsTheSamePrefix(t *testing.T) {
-	for _, file := range []string{"http.yaml", "istio-http.yaml", "cilium-http.yaml", "gamma-httproute.yaml"} {
-		t.Run(file, func(t *testing.T) {
-			input := progressiveInput(t, file, v1alpha1.EndpointVisibilityExternal)
-			if file == "gamma-httproute.yaml" {
-				input.Visibility = []v1alpha1.EndpointVisibility{v1alpha1.EndpointVisibilityNamespace}
-			}
-			withHeader := NewMatch(&PathMatch{Value: "/next"}, []HeaderMatch{{Name: "X-Canary", Value: "true"}}, nil)
-			plain := NewMatch(&PathMatch{Value: "/next/"}, nil, nil)
-
-			input.Rules[0].Matches, input.Rules[1].Matches = []Match{withHeader}, []Match{plain}
-			_, err := NewPipeline().Render(context.Background(), input)
-			require.NoError(t, err, "the same prefix: the header ranks the first match first, as listed")
-
-			input.Rules[0].Matches, input.Rules[1].Matches = []Match{plain}, []Match{withHeader}
-			_, err = NewPipeline().Render(context.Background(), input)
-			require.ErrorContains(t, err, "can't keep the first-match order", "the header would rank the later match first")
-		})
-	}
-}
-
-func TestSampleTypes_MeshRoutesKeepAnyRuleOrder(t *testing.T) {
-	for _, file := range []string{"istio-http.yaml", "cilium-http.yaml"} {
-		t.Run(file, func(t *testing.T) {
-			input := progressiveInput(t, file, v1alpha1.EndpointVisibilityNamespace)
-			input.Rules[0], input.Rules[1] = input.Rules[1], input.Rules[0]
-			_, err := NewPipeline().Render(context.Background(), input)
-			require.NoError(t, err, "no HTTPRoute is rendered, and the mesh keeps rule order")
-		})
-	}
-}
-
 func TestSampleTypes_NeedOneBasePath(t *testing.T) {
 	for _, file := range []string{"http.yaml", "istio-http.yaml", "cilium-http.yaml", "istio-virtualservice.yaml", "gamma-httproute.yaml"} {
 		t.Run(file, func(t *testing.T) {
@@ -470,17 +409,26 @@ func TestSampleTypes_MatchTheBasePathLiterally(t *testing.T) {
 	}
 }
 
-func TestSampleTypes_JoinARootPrefixToTheBasePath(t *testing.T) {
+func TestSampleTypes_RenderARootPrefixAsNoPathCondition(t *testing.T) {
 	for _, file := range []string{"istio-virtualservice.yaml", "istio-http.yaml"} {
 		t.Run(file, func(t *testing.T) {
 			input := withBasePath(progressiveInput(t, file, v1alpha1.EndpointVisibilityNamespace), "/api")
-			input.Rules[0].Matches = []Match{NewMatch(&PathMatch{Value: "/"}, nil, nil)}
-			// Any later match would outrank a root prefix, so it stands alone.
+			input.Rules[0].Matches = []Match{NewMatch(&PathMatch{Value: "/"}, []HeaderMatch{{Name: "x-beta", Value: "1"}}, nil)}
 			input.Rules = append(input.Rules[:1], input.Rules[2:]...)
-			re := regexp.MustCompile("^(?:" + meshURIs(t, file, input)[0] + ")$")
-			assert.True(t, re.MatchString("/api"))
-			assert.True(t, re.MatchString("/api/child"))
-			assert.False(t, re.MatchString("/apix"))
+			out, err := NewPipeline().Render(context.Background(), input)
+			require.NoError(t, err)
+			for _, e := range out.Entries {
+				if e.Object["kind"] != "VirtualService" {
+					continue
+				}
+				for _, h := range e.Object["spec"].(map[string]any)["http"].([]any) {
+					matches, _ := h.(map[string]any)["match"].([]any)
+					for _, m := range matches {
+						assert.NotContains(t, m.(map[string]any), "uri",
+							`a "/" prefix selects every request, as a match without a path does`)
+					}
+				}
+			}
 		})
 	}
 }

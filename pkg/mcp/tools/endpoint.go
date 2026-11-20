@@ -67,8 +67,9 @@ func endpointMatchProperty() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"description": "Optional: requests that meet all of these conditions go to this backend, whatever the " +
-			"weights, e.g. a header testers send to reach a canary. Keep it when replacing backend_refs, or the " +
-			"route is removed.",
+			"weights, e.g. a header testers send to reach a canary. When several backends match a request, the " +
+			"most specific match wins: an exact path, then a longer path, then more headers and cookies. Keep " +
+			"it when replacing backend_refs, or the route is removed.",
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type": "object",

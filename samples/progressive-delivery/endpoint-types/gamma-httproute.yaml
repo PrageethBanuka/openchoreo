@@ -22,32 +22,6 @@ spec:
     # match is joined to, its first backend's.
     - rule: ${backends.all(b, b.basePath == backends[0].basePath)}
       message: gamma-httproute needs every backend to serve under the same base path
-    # Gateway API ranks an exact path, then the longer path, then more
-    # headers, ahead of rule order; a match without a path counts as "/". Refuse
-    # a later match that would outrank an earlier one it overlaps, so the first
-    # matching backend still wins. Paths overlap by whole segments: /api and
-    # /api/v2 do, /api and /apiv2 don't.
-    - rule: >-
-        ${rules.all(i, a, size(a.matches) == 0 || rules.all(j, b, j <= i || size(b.matches) == 0 ||
-          (has(a.matches[0].path) && has(b.matches[0].path) &&
-            !b.matches[0].path.value.startsWith(a.matches[0].path.value.endsWith("/") ?
-              a.matches[0].path.value : a.matches[0].path.value + "/") &&
-            !a.matches[0].path.value.startsWith(b.matches[0].path.value.endsWith("/") ?
-              b.matches[0].path.value : b.matches[0].path.value + "/") &&
-            a.matches[0].path.value != b.matches[0].path.value) ||
-          !((has(b.matches[0].path) && b.matches[0].path.type == "Exact") &&
-              !(has(a.matches[0].path) && a.matches[0].path.type == "Exact") ||
-            (has(b.matches[0].path) && b.matches[0].path.type == "Exact") ==
-              (has(a.matches[0].path) && a.matches[0].path.type == "Exact") &&
-            ((has(b.matches[0].path) ? size(b.matches[0].path.value) : 1) >
-                (has(a.matches[0].path) ? size(a.matches[0].path.value) : 1) ||
-              (has(b.matches[0].path) ? size(b.matches[0].path.value) : 1) ==
-                (has(a.matches[0].path) ? size(a.matches[0].path.value) : 1) &&
-              size(b.matches[0].conditions) > size(a.matches[0].conditions)))))}
-      message: >-
-        gamma-httproute can't keep the first-match order: a backend's match is more specific
-        than an earlier one's it overlaps, and Gateway API would pick it first; list
-        the more specific match first
   resources:
     - id: mesh-route
       template:

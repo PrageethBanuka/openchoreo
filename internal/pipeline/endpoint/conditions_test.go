@@ -72,7 +72,8 @@ func TestNewMatch(t *testing.T) {
 	slash := NewMatch(&PathMatch{Value: "/next/"}, nil, nil)
 	assert.Equal(t, &PathMatch{Type: PathMatchPathPrefix, Value: "/next", Regex: `/next(/.*)?`}, slash.Path,
 		"a prefix is given without its trailing slash")
-	assert.Equal(t, "/", NewMatch(&PathMatch{Value: "/"}, nil, nil).Path.Value)
+	assert.Nil(t, NewMatch(&PathMatch{Value: "/"}, nil, nil).Path, `a "/" prefix is no path condition`)
+	assert.Equal(t, "/", NewMatch(&PathMatch{Type: PathMatchExact, Value: "/"}, nil, nil).Path.Value)
 	assert.Equal(t, "/next/", NewMatch(&PathMatch{Type: PathMatchExact, Value: "/next/"}, nil, nil).Path.Value,
 		"an exact path keeps it")
 

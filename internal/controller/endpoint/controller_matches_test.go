@@ -88,6 +88,18 @@ var _ = Describe("matchProblems", func() {
 			}),
 		))).To(ConsistOf(ContainSubstring(`backend "a" has the same match`)))
 	})
+
+	It("treats the root prefix as no path condition", func() {
+		Expect(messages(endpointWith(
+			withMatch("a", openchoreov1alpha1.EndpointMatch{
+				Path:    &openchoreov1alpha1.EndpointPathMatch{Value: "/"},
+				Headers: []openchoreov1alpha1.EndpointHeaderMatch{{Name: "x-beta", Value: "1"}},
+			}),
+			withMatch("b", openchoreov1alpha1.EndpointMatch{
+				Headers: []openchoreov1alpha1.EndpointHeaderMatch{{Name: "x-beta", Value: "1"}},
+			}),
+		))).To(ConsistOf(ContainSubstring(`backend "a" has the same match`)))
+	})
 })
 
 var _ = Describe("backend names", func() {

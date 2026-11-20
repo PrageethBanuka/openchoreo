@@ -2,6 +2,8 @@
 
 These ClusterEndpointTypes render an Endpoint's weights, matches and mirrors from `${rules}`. Each one lists the routing features it renders in `spec.capabilities`, and an Endpoint that uses a feature its type doesn't list gets `Ready=False` with reason `UnsupportedByType`.
 
+`${rules}` lists the match rules most specific first, as Gateway API ranks them: an exact path, then the longer path, then more headers and cookies, then the order of `backendRefs`. Rendered in that order, an `HTTPRoute` (which ranks by specificity) and a `VirtualService` or Envoy route (which take the first match) send a request to the same backend, so a type doesn't need to check the order itself.
+
 | Type | Renders | Callers | Capabilities |
 |---|---|---|---|
 | `http-progressive` | Gateway API `HTTPRoute` on the environment's gateway | external and internal | Match, RegularExpression, Mirror, MirrorPercent |

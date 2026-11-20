@@ -59,7 +59,11 @@ func NewMatch(path *PathMatch, headers []HeaderMatch, cookies []CookieMatch) Mat
 			p.Value = strings.TrimSuffix(p.Value, "/")
 		}
 		p.Regex = PathRegex(p.Type, p.Value)
-		m.Path = &p
+		// A "/" prefix selects every request to the Endpoint, as no path does;
+		// leaving it out renders and ranks the two the same way.
+		if p.Type != PathMatchPathPrefix || p.Value != "/" {
+			m.Path = &p
+		}
 	}
 	for _, h := range headers {
 		t := h.Type

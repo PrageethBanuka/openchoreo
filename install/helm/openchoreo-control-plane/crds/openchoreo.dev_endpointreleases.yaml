@@ -117,7 +117,9 @@ spec:
                         backend, whatever its weight. Other requests are split by weight, so a
                         backend at weight 0 with a match receives only the requests it matches:
                         testers, a preview path, or an A/B cookie group. When several backends
-                        match a request, the first one in the list gets it.
+                        match a request, the most specific match gets it, as Gateway API ranks
+                        them: an exact path, then the longer path, then more headers and
+                        cookies, then the first in the list.
                       properties:
                         cookies:
                           description: |-

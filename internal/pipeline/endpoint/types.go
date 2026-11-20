@@ -75,7 +75,7 @@ type RenderInput struct {
 	Backends []Backend
 
 	// Rules are the routing rules for this environment, exposed to CEL as
-	// ${rules}: one rule per backend with a match, in backendRefs order, then
+	// ${rules}: one rule per backend with a match, most specific first, then
 	// the default rule that splits every other request by weight and copies a
 	// share of them to each mirror backend. Optional:
 	// types that only route by weight keep using ${backends}.

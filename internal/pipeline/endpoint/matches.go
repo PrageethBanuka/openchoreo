@@ -94,11 +94,14 @@ func matchKey(m *openchoreov1alpha1.EndpointMatch) string {
 			t = openchoreov1alpha1.EndpointPathMatchPathPrefix
 		}
 		v := m.Path.Value
-		// /next and /next/ select the same requests as a prefix.
+		// /next and /next/ select the same requests as a prefix, and the "/"
+		// prefix selects them all, as no path does.
 		if t == openchoreov1alpha1.EndpointPathMatchPathPrefix && len(v) > 1 {
 			v = strings.TrimSuffix(v, "/")
 		}
-		parts = append(parts, "path\x00"+string(t)+"\x00"+v)
+		if t != openchoreov1alpha1.EndpointPathMatchPathPrefix || v != "/" {
+			parts = append(parts, "path\x00"+string(t)+"\x00"+v)
+		}
 	}
 	for _, h := range m.Headers {
 		t := h.Type
