@@ -73,9 +73,9 @@ func TestTrafficGet(t *testing.T) {
 	assert.Contains(t, out, "trips-python 90% · trips-stale 0% · trips-go 10%", "a backend the own split leaves out gets no share")
 	assert.Regexp(t, `development\s+.*own split`, out)
 	assert.Regexp(t, `staging\s+.*default split`, out, "an override for a backend the release lacks doesn't count")
-	assert.Contains(t, out, "trips-go gets requests with header x-preview: true")
+	assert.Contains(t, out, "Default conditions:\n  trips-go gets requests with header x-preview: true")
 	assert.Regexp(t, `production\s+.*own split`, out, "its own condition makes it differ")
-	assert.Contains(t, out, "production's own conditions:\n  trips-go gets requests with path /beta")
+	assert.Contains(t, out, "production's conditions:\n  trips-go gets requests with path /beta")
 }
 
 func TestTrafficSet_EnvironmentKeepsOwnConditions(t *testing.T) {
@@ -261,5 +261,23 @@ func TestTrafficGet_AMatchEqualToTheReleaseIsNotOwn(t *testing.T) {
 		require.NoError(t, New(mc).TrafficGet(TrafficGetParams{Namespace: "acme", EndpointName: "trips"}))
 	})
 	assert.Regexp(t, `staging\s+.*default split`, out)
-	assert.NotContains(t, out, "own conditions")
+	assert.NotContains(t, out, "staging's conditions")
+}
+
+func TestTrafficGet_ListsTheConditionsOfAnOlderRelease(t *testing.T) {
+	mc := mocks.NewMockInterface(t)
+	mc.EXPECT().GetEndpoint(mock.Anything, "acme", "trips").Return(tripsEndpoint(), nil)
+	staging := tripsBinding("staging")
+	staging.Spec.EndpointRelease = ptr.To("trips-6")
+	expectBindings(mc, staging)
+	older := tripsRefs()
+	older[2].Match = &gen.EndpointMatch{Path: &gen.EndpointPathMatch{Value: "/old"}}
+	mc.EXPECT().GetEndpointRelease(mock.Anything, "acme", "trips-6").
+		Return(&gen.EndpointRelease{Spec: &gen.EndpointReleaseSpec{BackendRefs: older}}, nil)
+
+	out := testutil.CaptureStdout(t, func() {
+		require.NoError(t, New(mc).TrafficGet(TrafficGetParams{Namespace: "acme", EndpointName: "trips"}))
+	})
+	assert.Contains(t, out, "Default conditions:\n  trips-go gets requests with header x-preview: true")
+	assert.Contains(t, out, "staging's conditions:\n  trips-go gets requests with path /old")
 }

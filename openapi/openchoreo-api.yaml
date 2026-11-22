@@ -12540,6 +12540,18 @@ components:
           $ref: '#/components/schemas/EndpointMatch'
         mirror:
           $ref: '#/components/schemas/EndpointMirror'
+      # A backend with mirror only receives copies: its weight is set to 0
+      # and it has no match.
+      not:
+        anyOf:
+          - required: [mirror, match]
+          - required: [mirror]
+            not:
+              required: [weight]
+          - required: [mirror, weight]
+            properties:
+              weight:
+                minimum: 1
 
     EndpointMatch:
       type: object
@@ -12547,6 +12559,14 @@ components:
         Conditions a request must meet to go to this backend before any weighted
         split. All set conditions must hold. A backend with a match gets the
         requests that meet it in addition to its weighted share.
+      # At least one of path, headers or cookies. Written as not-not-anyOf
+      # because oapi-codegen turns a top-level anyOf into a union type.
+      not:
+        not:
+          anyOf:
+            - required: [path]
+            - required: [headers]
+            - required: [cookies]
       properties:
         path:
           $ref: '#/components/schemas/EndpointPathMatch'
@@ -12592,9 +12612,10 @@ components:
       properties:
         name:
           type: string
-          description: Header name, case-insensitive.
+          description: Header name, case-insensitive. An HTTP token, as the Endpoint CRD requires.
           minLength: 1
           maxLength: 256
+          pattern: '^[A-Za-z0-9!#$%&''*+\-.^_\x60|~]+$'
           example: x-canary
         type:
           type: string

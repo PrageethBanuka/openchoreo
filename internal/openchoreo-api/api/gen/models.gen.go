@@ -2214,7 +2214,7 @@ type EndpointGatewayURLs struct {
 
 // EndpointHeaderMatch A header condition.
 type EndpointHeaderMatch struct {
-	// Name Header name, case-insensitive.
+	// Name Header name, case-insensitive. An HTTP token, as the Endpoint CRD requires.
 	Name string `json:"name"`
 
 	// Type How the value is compared.

@@ -42,7 +42,8 @@ func (r *Endpoint) TrafficGet(params TrafficGetParams) error {
 		return err
 	}
 
-	var ownConditions strings.Builder
+	defaults := describeConditions(endpoint.Spec.BackendRefs)
+	var envConditions strings.Builder
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w, "ENVIRONMENT\tSPLIT\tSOURCE")
 	fmt.Fprintf(w, "(default)\t%s\tEndpoint\n", describeSplit(toBackends(endpoint.Spec.BackendRefs)))
@@ -57,7 +58,7 @@ func (r *Endpoint) TrafficGet(params TrafficGetParams) error {
 		}
 		refs, err := r.releaseRefs(ctx, params.Namespace, *b.Spec.EndpointRelease)
 		if err != nil {
-			return err
+			return fmt.Errorf("environment %s: %w", b.Spec.Environment, err)
 		}
 		release := toBackends(refs)
 		heeded := endpointtraffic.Heeded(toOverrides(b.Spec.BackendOverrides), release)
@@ -66,18 +67,20 @@ func (r *Endpoint) TrafficGet(params TrafficGetParams) error {
 		if len(heeded) > 0 || len(matches) > 0 {
 			source = "own split"
 		}
-		if len(matches) > 0 {
-			fmt.Fprintf(&ownConditions, "\n%s's own conditions:\n%s", b.Spec.Environment, describeConditions(matches))
+		// An environment's conditions are its pinned release's with its own
+		// in place; listed when they differ from the Endpoint's.
+		if conditions := describeConditions(withConditions(refs, matches)); conditions != defaults {
+			fmt.Fprintf(&envConditions, "\n%s's conditions:\n%s", b.Spec.Environment, conditions)
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\n", b.Spec.Environment, describeSplit(endpointtraffic.Effective(release, heeded)), source)
 	}
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	if conditions := describeConditions(endpoint.Spec.BackendRefs); conditions != "" {
-		fmt.Printf("\nConditions:\n%s", conditions)
+	if defaults != "" {
+		fmt.Printf("\nDefault conditions:\n%s", defaults)
 	}
-	fmt.Print(ownConditions.String())
+	fmt.Print(envConditions.String())
 	return nil
 }
 
@@ -201,7 +204,7 @@ func (r *Endpoint) saveBinding(ctx context.Context, namespace string, binding *g
 		return printManifest("EndpointReleaseBinding", binding.Metadata, binding.Spec)
 	}
 	if _, err := r.client.UpdateEndpointReleaseBinding(ctx, namespace, binding.Metadata.Name, *binding); err != nil {
-		return err
+		return fmt.Errorf("update endpoint release binding %q in namespace %q: %w", binding.Metadata.Name, namespace, err)
 	}
 	fmt.Print(message)
 	return nil
@@ -211,7 +214,7 @@ func (r *Endpoint) saveBinding(ctx context.Context, namespace string, binding *g
 func (r *Endpoint) releaseRefs(ctx context.Context, namespace, releaseName string) ([]gen.EndpointBackendRef, error) {
 	release, err := r.client.GetEndpointRelease(ctx, namespace, releaseName)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get endpoint release %q in namespace %q: %w", releaseName, namespace, err)
 	}
 	if release.Spec == nil {
 		return nil, fmt.Errorf("endpoint release %q has no spec", releaseName)
@@ -229,6 +232,20 @@ func heededMatches(overrides *[]gen.EndpointBackendOverride, refs []gen.Endpoint
 		for _, ref := range refs {
 			if ref.Name == o.Name && ref.Match != nil && matchKey(ref.Match) != matchKey(o.Match) {
 				out = append(out, o)
+			}
+		}
+	}
+	return out
+}
+
+// withConditions returns the release's backends with the environment's own
+// conditions in place of theirs.
+func withConditions(refs, matches []gen.EndpointBackendRef) []gen.EndpointBackendRef {
+	out := slices.Clone(refs)
+	for i := range out {
+		for _, m := range matches {
+			if m.Name == out[i].Name {
+				out[i].Match = m.Match
 			}
 		}
 	}
